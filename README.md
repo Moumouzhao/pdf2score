@@ -2,8 +2,8 @@
 
 本地 PDF 印刷钢琴谱 → **Audiveris** → MusicXML（`.mxl` / `.musicxml`）转换与质检工具，产物面向 **Cadence · 落韵 v1.2**。
 
-> 当前版本：`0.1.0` ｜ 平台：Windows 10 / 11（64 位）｜ 路线 A（清晰印刷谱优先）
-> 底层 Python 包名、CLI 命令、可执行文件与数据目录仍保留 `pdf2score`，以保持向后兼容。
+> 当前版本：`0.1.0` ｜ 平台：Windows 10 / 11（64 位）
+
 
 ---
 
