@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+import threading
+from typing import Any, Callable
 
 
 @dataclass(slots=True)
@@ -24,6 +25,8 @@ class EngineStatus:
 @dataclass(slots=True)
 class EngineOptions:
     timeout_seconds: int = 600
+    cancel_event: threading.Event | None = None
+    on_progress: Callable[[str], None] | None = None
 
 
 @dataclass(slots=True)

@@ -24,4 +24,4 @@ pdf2score = "pdf2score.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pdf2score = ["static/*.html"]
+pdf2score = ["static/*"]

@@ -77,30 +77,41 @@ class AudiverisHardeningTests(unittest.TestCase):
             job_dir.mkdir()
             engine = AudiverisEngine(executable=exe)
 
-            def fake_run(cmd, **kwargs):
-                out_dir = job_dir / "audiveris_out"
-                out_dir.mkdir(parents=True, exist_ok=True)
-                (out_dir / "input.musicxml").write_bytes(GOOD_XML)
-                return SimpleNamespace(
-                    returncode=0,
-                    stdout="Version: 5.11.0\nexport done\n",
-                    stderr="",
-                )
+            captured: dict = {}
+
+            class FakeProc:
+                def __init__(self, cmd, **kwargs):
+                    captured["cmd"] = cmd
+                    captured["kwargs"] = kwargs
+                    self.pid = 12345
+                    self.returncode = 0
+                    out_dir = job_dir / "audiveris_out"
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    (out_dir / "input.musicxml").write_bytes(GOOD_XML)
+                    import io
+
+                    self.stdout = io.StringIO("Version: 5.11.0\nexport done\n")
+
+                def poll(self):
+                    return self.returncode
+
+                def wait(self, timeout=None):
+                    return self.returncode
 
             with mock.patch(
-                "pdf2score.engines.audiveris.subprocess.run", side_effect=fake_run
-            ) as run_mock, mock.patch.object(
+                "pdf2score.engines.audiveris.subprocess.Popen", side_effect=FakeProc
+            ) as popen_mock, mock.patch.object(
                 engine, "probe", side_effect=AssertionError("probe should not run")
             ):
                 result = engine.convert(pdf, job_dir)
 
             self.assertEqual(result.version, "5.11.0")
-            self.assertEqual(run_mock.call_count, 1)
+            self.assertEqual(popen_mock.call_count, 1)
             if os.name == "nt":
                 expected_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 if expected_flag:
                     self.assertEqual(
-                        run_mock.call_args.kwargs.get("creationflags"),
+                        captured["kwargs"].get("creationflags"),
                         expected_flag,
                     )
 
@@ -116,6 +127,7 @@ class CliDataDirTests(unittest.TestCase):
                 engine="homr",
                 out=None,
                 format="mxl",
+                conflict="overwrite",
                 timeout=None,
             )
             with mock.patch.dict(
@@ -200,7 +212,10 @@ class WebHardeningTests(unittest.TestCase):
                 self.assertIn("audiverisAvailable", body)
                 self.assertFalse(body["audiverisAvailable"])
                 page = client.get("/").text
-                self.assertIn("路径已保存，但 Audiveris 检测未通过", page)
+                self.assertIn("/static/app.css", page)
+                self.assertIn("/static/app.js", page)
+                js = client.get("/static/app.js").text
+                self.assertIn("路径已保存，但 Audiveris 检测未通过", js)
 
 
 class CatalogConcurrencyTests(unittest.TestCase):

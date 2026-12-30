@@ -22,6 +22,7 @@ from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import catalog, paths, pipeline
@@ -33,18 +34,19 @@ from .config import (
     resolve_audiveris_executable,
     save_settings,
 )
-from .engines.audiveris import AudiverisEngine
-from .engines.base import EngineError, OmrEngine
-from .engines.homr import HomrEngine
+from .engines.base import EngineError
+from .engines.registry import build_engine, list_engine_names, probe_all_engines
 from .models import ConversionResult
-from .paths import ensure_dir, new_job_id, read_text, tail_lines
+from .paths import cleanup_path_quiet, ensure_dir, new_job_id, prune_work_dirs, read_text, tail_lines
 
 REPO_ROOT = pipeline.REPO_ROOT
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_RETAINED_JOBS = 100
 LOG_TAIL_LIMIT = min(LOG_TAIL_LIMIT, 40)
-ALLOWED_ENGINES = ("audiveris", "homr")
+ALLOWED_ENGINES = list_engine_names()
+ALLOWED_CONFLICTS = ("overwrite", "rename")
 _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _ILLEGAL_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -62,41 +64,13 @@ def _extract_hostname(raw_value: str) -> str:
         return ""
 
 
-def _build_engine(name: str, config: Any, data_dir: Path | None = None) -> OmrEngine:
-    if name == "audiveris":
-        resolved, _ = resolve_audiveris_executable(config, data_dir=data_dir)
-        executable = resolved or config.audiveris_executable
-        return AudiverisEngine(executable, config.audiveris_args)
-    if name == "homr":
-        return HomrEngine()
-    raise ValueError(f"unknown engine: {name}")
-
-
 def engine_statuses(
     config: Any | None = None,
     data_dir: Path | None = None,
     *,
     force_probe: bool = False,
 ) -> list[dict[str, Any]]:
-    config = config or load_config()
-    statuses: list[dict[str, Any]] = []
-    for name in ("audiveris", "homr"):
-        if name == "audiveris":
-            resolved, source = resolve_audiveris_executable(config, data_dir=data_dir)
-            executable = resolved or config.audiveris_executable
-            status = (
-                AudiverisEngine(executable, config.audiveris_args)
-                .probe(force=force_probe)
-                .to_dict()
-            )
-            status["resolvedPath"] = str(resolved) if resolved else None
-            status["source"] = source
-            if resolved is None:
-                status["message"] = "Audiveris executable not detected"
-        else:
-            status = _build_engine(name, config, data_dir=data_dir).probe().to_dict()
-        statuses.append(status)
-    return statuses
+    return probe_all_engines(config, data_dir=data_dir, force_probe=force_probe)
 
 
 @dataclass
@@ -105,6 +79,8 @@ class Job:
     engine: str
     original_name: str
     input_path: Path
+    conflict: str = "overwrite"
+    upload_dir: Path | None = None
     status: str = "queued"
     stage: str = "排队中"
     created_at: float = field(default_factory=time.time)
@@ -118,6 +94,8 @@ class Job:
     output_file: str | None = None
     error: dict[str, Any] | None = None
     log_tail: list[str] = field(default_factory=list)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    cancelled: bool = False
 
 
 class JobManager:
@@ -132,9 +110,12 @@ class JobManager:
         self.convert_fn = convert_fn or pipeline.convert_pdf
         self.output_dir = self.root / "output"
         self.logs_dir = self.root / "logs"
-        self.uploads_dir = self.root / "work" / "web_uploads"
+        self.work_dir = self.root / "work"
+        self.uploads_dir = self.work_dir / "web_uploads"
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._active_job_id: str | None = None
+        self._shutdown_event = threading.Event()
         self._queue: queue.Queue[str] = queue.Queue(maxsize=16)
         self._worker = threading.Thread(
             target=self._worker_loop, name="pdf2score-worker", daemon=True
@@ -142,16 +123,40 @@ class JobManager:
         self._worker.start()
 
     # -- public API -------------------------------------------------------
-    def submit(self, input_path: Path, original_name: str, engine: str) -> Job:
+    def _prune_finished_jobs_locked(self) -> None:
+        if len(self._jobs) <= MAX_RETAINED_JOBS:
+            return
+        terminal = [
+            job
+            for job in self._jobs.values()
+            if job.status in ("succeeded", "failed", "cancelled")
+        ]
+        terminal.sort(key=lambda item: item.created_at)
+        overflow = len(self._jobs) - MAX_RETAINED_JOBS
+        for job in terminal[:overflow]:
+            self._jobs.pop(job.id, None)
+
+    def submit(
+        self,
+        input_path: Path,
+        original_name: str,
+        engine: str,
+        *,
+        upload_dir: Path | None = None,
+        conflict: str = "overwrite",
+    ) -> Job:
         job_id = new_job_id()
         job = Job(
             id=job_id,
             engine=engine,
             original_name=original_name,
             input_path=Path(input_path),
+            conflict=conflict,
+            upload_dir=Path(upload_dir) if upload_dir is not None else None,
         )
         with self._lock:
             self._jobs[job_id] = job
+            self._prune_finished_jobs_locked()
         try:
             self._queue.put_nowait(job_id)
         except queue.Full as exc:
@@ -169,32 +174,136 @@ class JobManager:
 
     def snapshot(self, job: Job) -> dict[str, Any]:
         with self._lock:
-            status = job.status
-            started = job.started_at
-            finished = job.finished_at
-            if finished is not None and started is not None:
-                elapsed = job.elapsed_sec
-            elif started is not None:
-                elapsed = time.time() - started
+            return self._snapshot_locked(job)
+
+    def _snapshot_locked(self, job: Job) -> dict[str, Any]:
+        status = job.status
+        started = job.started_at
+        finished = job.finished_at
+        if finished is not None and started is not None:
+            elapsed = job.elapsed_sec
+        elif started is not None:
+            elapsed = time.time() - started
+        else:
+            elapsed = 0.0
+        return {
+            "jobId": job.id,
+            "engine": job.engine,
+            "engineVersion": job.engine_version,
+            "originalName": job.original_name,
+            "conflict": job.conflict,
+            "status": status,
+            "stage": job.stage,
+            "elapsedSec": round(elapsed, 1),
+            "summary": job.summary,
+            "warnings": list(job.warnings),
+            "outputs": list(job.outputs),
+            "outputFile": job.output_file,
+            "error": job.error,
+            "logTail": list(job.log_tail),
+            "logTailLimit": LOG_TAIL_LIMIT,
+        }
+
+    def list_snapshots(self, limit: int = 30) -> dict[str, Any]:
+        with self._lock:
+            jobs = sorted(
+                self._jobs.values(), key=lambda item: item.created_at, reverse=True
+            )
+            active = sum(1 for item in jobs if item.status == "running")
+            queued = sum(1 for item in jobs if item.status == "queued")
+            items = [self._snapshot_locked(job) for job in jobs[: max(1, limit)]]
+        return {
+            "jobs": items,
+            "activeCount": active,
+            "queuedCount": queued,
+            "total": len(items),
+        }
+
+    def cancel(self, job_id: str) -> tuple[dict[str, Any] | None, bool]:
+        cleanup_dir: Path | None = None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None, False
+            if job.status in ("succeeded", "failed", "cancelled"):
+                return self._snapshot_locked(job), True
+            job.cancelled = True
+            job.cancel_event.set()
+            if job.status == "queued":
+                job.status = "cancelled"
+                job.stage = "已取消"
+                job.finished_at = time.time()
+                job.elapsed_sec = 0.0
+                cleanup_dir = job.upload_dir
+                job.upload_dir = None
             else:
-                elapsed = 0.0
-            data = {
-                "jobId": job.id,
-                "engine": job.engine,
-                "engineVersion": job.engine_version,
-                "originalName": job.original_name,
-                "status": status,
-                "stage": job.stage,
-                "elapsedSec": round(elapsed, 1),
-                "summary": job.summary,
-                "warnings": list(job.warnings),
-                "outputs": list(job.outputs),
-                "outputFile": job.output_file,
-                "error": job.error,
-                "logTail": list(job.log_tail),
-                "logTailLimit": LOG_TAIL_LIMIT,
+                job.stage = "正在取消…"
+            snap = self._snapshot_locked(job)
+        if cleanup_dir is not None:
+            cleanup_path_quiet(cleanup_dir)
+        return snap, False
+
+    def shutdown(self, timeout: float = 4.0) -> None:
+        self._shutdown_event.set()
+        cleanup_dirs: list[Path] = []
+        with self._lock:
+            for job in self._jobs.values():
+                if job.status == "queued":
+                    job.cancelled = True
+                    job.cancel_event.set()
+                    job.status = "cancelled"
+                    job.stage = "已取消"
+                    job.finished_at = time.time()
+                    if job.upload_dir is not None:
+                        cleanup_dirs.append(job.upload_dir)
+                        job.upload_dir = None
+                elif job.status == "running":
+                    job.cancelled = True
+                    job.cancel_event.set()
+                    job.stage = "正在取消…"
+        for folder in cleanup_dirs:
+            cleanup_path_quiet(folder)
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._active_job_id is None:
+                    break
+            time.sleep(0.05)
+
+    def cleanup_work(self) -> dict[str, int]:
+        with self._lock:
+            active_uploads = {
+                job.upload_dir.name
+                for job in self._jobs.values()
+                if job.status in ("queued", "running") and job.upload_dir is not None
             }
-        return data
+            active_id = self._active_job_id
+        removed = 0
+        freed = 0
+        if self.uploads_dir.is_dir():
+            for child in list(self.uploads_dir.iterdir()):
+                if child.name in active_uploads:
+                    continue
+                if child.is_dir() or child.is_file():
+                    size = cleanup_path_quiet(child)
+                    if not child.exists():
+                        removed += 1
+                        freed += size
+        exclude_jobs: set[str] = set()
+        if active_id is not None:
+            # Active pipeline job writes its own timestamped directory; keep the
+            # newest directory while a job is running to avoid touching live output.
+            pruned_r, pruned_f = prune_work_dirs(
+                self.work_dir, keep=1, exclude=exclude_jobs
+            )
+        else:
+            pruned_r, pruned_f = prune_work_dirs(
+                self.work_dir, keep=0, exclude=exclude_jobs
+            )
+        return {
+            "removedDirs": removed + pruned_r,
+            "freedBytes": freed + pruned_f,
+        }
 
     # -- worker -----------------------------------------------------------
     def _worker_loop(self) -> None:
@@ -204,17 +313,42 @@ class JobManager:
             if job is None:
                 self._queue.task_done()
                 continue
+            skip = False
+            cleanup_dir: Path | None = None
+            with self._lock:
+                if job.cancelled or self._shutdown_event.is_set():
+                    job.cancelled = True
+                    job.cancel_event.set()
+                    if job.status == "queued":
+                        job.status = "cancelled"
+                        job.stage = "已取消"
+                        job.finished_at = time.time()
+                    cleanup_dir = job.upload_dir
+                    job.upload_dir = None
+                    skip = True
+            if skip:
+                if cleanup_dir is not None:
+                    cleanup_path_quiet(cleanup_dir)
+                self._queue.task_done()
+                continue
             try:
                 self._run(job)
             except Exception as exc:  # last-resort guard, worker must survive
                 with self._lock:
-                    job.status = "failed"
-                    job.stage = "失败"
-                    job.error = {"code": type(exc).__name__, "message": str(exc)}
+                    if job.cancelled:
+                        job.status = "cancelled"
+                        job.stage = "已取消"
+                        job.error = None
+                    else:
+                        job.status = "failed"
+                        job.stage = "失败"
+                        job.error = {"code": type(exc).__name__, "message": str(exc)}
                     job.finished_at = time.time()
                     if job.started_at is not None:
                         job.elapsed_sec = job.finished_at - job.started_at
             finally:
+                with self._lock:
+                    self._active_job_id = None
                 self._queue.task_done()
 
     def _read_log_tail(self, log_path: Path | None) -> list[str]:
@@ -228,12 +362,22 @@ class JobManager:
 
     def _run(self, job: Job) -> None:
         config = load_config()
+        upload_to_clean: Path | None
         with self._lock:
+            self._active_job_id = job.id
             job.status = "running"
             job.started_at = time.time()
             job.stage = "正在识别乐谱（Audiveris）…" if job.engine == "audiveris" else "正在识别乐谱…"
+            upload_to_clean = job.upload_dir
+            job.upload_dir = None
+
+        def _on_progress(stage_text: str) -> None:
+            with self._lock:
+                if not job.cancelled:
+                    job.stage = stage_text
+
         try:
-            engine = _build_engine(job.engine, config, data_dir=self.root)
+            engine = build_engine(job.engine, config, data_dir=self.root)
             result = self.convert_fn(
                 job.input_path,
                 engine=engine,
@@ -241,13 +385,21 @@ class JobManager:
                 output_format="mxl",
                 root=self.root,
                 timeout_seconds=config.timeout_seconds,
+                cancel_event=job.cancel_event,
+                on_progress=_on_progress,
+                conflict=job.conflict,
             )
         except EngineError as exc:
             tail = self._read_log_tail(exc.log_path)
             with self._lock:
-                job.status = "failed"
-                job.stage = "失败"
-                job.error = {"code": exc.code, "message": exc.message}
+                if exc.code == "ENGINE_CANCELLED" or job.cancelled:
+                    job.status = "cancelled"
+                    job.stage = "已取消"
+                    job.error = {"code": "ENGINE_CANCELLED", "message": exc.message}
+                else:
+                    job.status = "failed"
+                    job.stage = "失败"
+                    job.error = {"code": exc.code, "message": exc.message}
                 job.log_tail = tail
                 job.finished_at = time.time()
                 job.elapsed_sec = job.finished_at - (job.started_at or job.finished_at)
@@ -255,13 +407,21 @@ class JobManager:
         except Exception as exc:
             tail = self._read_log_tail(None)
             with self._lock:
-                job.status = "failed"
-                job.stage = "失败"
-                job.error = {"code": type(exc).__name__, "message": str(exc)}
+                if job.cancelled:
+                    job.status = "cancelled"
+                    job.stage = "已取消"
+                    job.error = {"code": "ENGINE_CANCELLED", "message": "转换任务已取消"}
+                else:
+                    job.status = "failed"
+                    job.stage = "失败"
+                    job.error = {"code": type(exc).__name__, "message": str(exc)}
                 job.log_tail = tail
                 job.finished_at = time.time()
                 job.elapsed_sec = job.finished_at - (job.started_at or job.finished_at)
             return
+        finally:
+            if upload_to_clean is not None:
+                cleanup_path_quiet(upload_to_clean)
 
         outputs: list[dict[str, str]] = []
         output_file: str | None = None
@@ -346,6 +506,11 @@ def create_app(
     app.state.manager = manager
     app.state.root = root_path
     app.state.output_dir = root_path / "output"
+    app.mount(
+        "/static",
+        StaticFiles(directory=str(paths.static_dir())),
+        name="static",
+    )
 
     @app.middleware("http")
     async def local_only_guard(request: Request, call_next):
@@ -482,12 +647,19 @@ def create_app(
     async def api_convert(
         file: UploadFile = File(...),
         engine: str = Form("audiveris"),
+        conflict: str = Form("overwrite"),
     ) -> dict[str, Any]:
         engine_name = (engine or "").strip().lower()
         if engine_name not in ALLOWED_ENGINES:
             raise HTTPException(
                 status_code=400,
                 detail={"code": "UNKNOWN_ENGINE", "message": f"未知引擎: {engine}"},
+            )
+        conflict_mode = (conflict or "overwrite").strip().lower()
+        if conflict_mode not in ALLOWED_CONFLICTS:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_CONFLICT", "message": f"未知同名策略: {conflict}"},
             )
         raw_name = (file.filename or "").replace("\\", "/").split("/")[-1].strip()
         if not raw_name or not raw_name.lower().endswith(".pdf"):
@@ -526,18 +698,24 @@ def create_app(
                     status_code=400,
                     detail={"code": "INVALID_PDF", "message": "文件头不是 %PDF-，不是有效 PDF"},
                 )
+            job = manager.submit(
+                target,
+                raw_name,
+                engine_name,
+                upload_dir=upload_dir,
+                conflict=conflict_mode,
+            )
         except HTTPException:
-            target.unlink(missing_ok=True)
-            try:
-                upload_dir.rmdir()
-            except OSError:
-                pass
+            cleanup_path_quiet(upload_dir)
             raise
         finally:
             await file.close()
 
-        job = manager.submit(target, raw_name, engine_name)
         return {"jobId": job.id, "status": job.status}
+
+    @app.get("/api/jobs")
+    def api_jobs(limit: int = 30) -> dict[str, Any]:
+        return manager.list_snapshots(limit=min(max(1, limit), MAX_RETAINED_JOBS))
 
     @app.get("/api/jobs/{job_id}")
     def api_job(job_id: str) -> dict[str, Any]:
@@ -548,6 +726,21 @@ def create_app(
                 detail={"code": "JOB_NOT_FOUND", "message": "任务不存在或已过期"},
             )
         return manager.snapshot(job)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def api_cancel_job(job_id: str) -> dict[str, Any]:
+        snap, already = manager.cancel(job_id)
+        if snap is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "JOB_NOT_FOUND", "message": "任务不存在或已过期"},
+            )
+        return {"ok": True, "alreadyFinished": already, "job": snap}
+
+    @app.post("/api/maintenance/cleanup-work")
+    def api_cleanup_work() -> dict[str, Any]:
+        result = manager.cleanup_work()
+        return {"ok": True, **result}
 
     @app.get("/api/history")
     def api_history() -> dict[str, Any]:

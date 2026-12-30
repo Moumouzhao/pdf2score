@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import catalog, paths
 from .engines.base import EngineError, OmrEngine
 from .models import ConversionResult, EngineOptions
 from .mxl import (
-    normalize_musicxml_bytes,
+    normalize_musicxml,
     pack_mxl,
     read_musicxml_bytes,
     write_musicxml,
@@ -20,15 +21,50 @@ from .paths import (
     ensure_dir,
     natural_stem,
     new_job_id,
+    prune_work_dirs,
     read_text,
     stage_input_pdf,
     write_text_atomic,
 )
-from .verify import verify_file
+from .verify import verify_element
 
 REPO_ROOT = paths.REPO_ROOT
 OUTPUT_FORMATS = ("mxl", "musicxml", "both")
+CONFLICT_MODES = ("overwrite", "rename")
 MAIN_XML_NAME = "score.musicxml"
+
+
+def _emit_progress(callback: Callable[[str], None] | None, stage: str) -> None:
+    if callback is None:
+        return
+    try:
+        callback(stage)
+    except Exception:
+        pass
+
+
+def _unique_output_pair(
+    mxl_target: Path, xml_target: Path, output_format: str
+) -> tuple[Path, Path]:
+    def _exists(mxl_p: Path, xml_p: Path) -> bool:
+        if output_format == "mxl":
+            return mxl_p.exists()
+        if output_format == "musicxml":
+            return xml_p.exists()
+        return mxl_p.exists() or xml_p.exists()
+
+    if not _exists(mxl_target, xml_target):
+        return mxl_target, xml_target
+
+    parent = mxl_target.parent
+    stem = mxl_target.stem
+    counter = 2
+    while True:
+        cand_mxl = parent / f"{stem} ({counter}).mxl"
+        cand_xml = parent / f"{stem} ({counter}).musicxml"
+        if not _exists(cand_mxl, cand_xml):
+            return cand_mxl, cand_xml
+        counter += 1
 
 
 def _resolve_output_paths(
@@ -72,10 +108,16 @@ def convert_pdf(
     output_format: str = "mxl",
     root: str | Path | None = None,
     timeout_seconds: int = 600,
+    cancel_event: threading.Event | None = None,
+    on_progress: Callable[[str], None] | None = None,
+    conflict: str = "overwrite",
+    keep_work_jobs: int = 10,
 ) -> ConversionResult:
     """Run one conversion job and return output paths plus QC summary."""
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(f"unsupported output format: {output_format}")
+    if conflict not in CONFLICT_MODES:
+        raise ValueError(f"unsupported conflict mode: {conflict}")
 
     root_path = (
         Path(root).resolve() if root is not None else paths.data_dir().resolve()
@@ -93,6 +135,7 @@ def convert_pdf(
     )
 
     try:
+        _emit_progress(on_progress, "正在暂存 PDF 文件…")
         staged = stage_input_pdf(input_path, work_dir)
     except Exception as exc:
         write_text_atomic(
@@ -107,7 +150,11 @@ def convert_pdf(
         engine_result = engine.convert(
             staged,
             work_dir,
-            EngineOptions(timeout_seconds=timeout_seconds),
+            EngineOptions(
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+                on_progress=on_progress,
+            ),
         )
     except EngineError as exc:
         engine_text = (
@@ -136,22 +183,46 @@ def convert_pdf(
         if engine_result.log_path and Path(engine_result.log_path).is_file()
         else ""
     )
+    if cancel_event is not None and cancel_event.is_set():
+        exc = EngineError(
+            "ENGINE_CANCELLED",
+            "转换任务已取消",
+            log_path=engine_result.log_path,
+            details={"engine": engine_result.engine},
+        )
+        _write_run_log(
+            log_path,
+            header + f"\nengine_version={engine_result.version or 'unknown'}",
+            engine_log_text,
+            ["status=CANCELLED", f"{exc.code}: {exc.message}"],
+        )
+        raise exc
     try:
+        _emit_progress(on_progress, "正在规范化与校验 MusicXML…")
         raw_bytes = read_musicxml_bytes(engine_result.raw_xml)
-        normalized = normalize_musicxml_bytes(raw_bytes)
+        normalized, root_el = normalize_musicxml(raw_bytes)
         final_dir = work_dir / "final"
         ensure_dir(final_dir)
         job_mxl = final_dir / "score.mxl"
         job_xml = final_dir / MAIN_XML_NAME
 
         if output_format in ("mxl", "both"):
-            pack_mxl(normalized, job_mxl, main_name=MAIN_XML_NAME)
+            pack_mxl(
+                normalized,
+                job_mxl,
+                main_name=MAIN_XML_NAME,
+                already_normalized=True,
+            )
         if output_format in ("musicxml", "both"):
-            write_musicxml(normalized, job_xml)
+            write_musicxml(normalized, job_xml, already_normalized=True)
 
         mxl_target, xml_target = _resolve_output_paths(
             output, input_path.stem, output_format, root_path / "output"
         )
+        if conflict == "rename":
+            mxl_target, xml_target = _unique_output_pair(
+                mxl_target, xml_target, output_format
+            )
         outputs: list[Path] = []
         verify_target: Path | None = None
         if output_format in ("mxl", "both"):
@@ -163,7 +234,7 @@ def convert_pdf(
                 verify_target = outputs[-1]
         if verify_target is None:
             raise RuntimeError("no output was produced")
-        summary: dict[str, Any] = verify_file(verify_target)
+        summary: dict[str, Any] = verify_element(root_el)
     except Exception as exc:
         _write_run_log(
             log_path,
@@ -208,6 +279,15 @@ def convert_pdf(
         engine_log_text,
         footer,
     )
+    if keep_work_jobs > 0:
+        try:
+            prune_work_dirs(
+                root_path / "work",
+                keep=keep_work_jobs,
+                exclude={job_id},
+            )
+        except OSError:
+            pass
     return ConversionResult(
         job_id=job_id,
         engine=engine_result.engine,

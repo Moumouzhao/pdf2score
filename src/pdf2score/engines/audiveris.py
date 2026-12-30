@@ -20,11 +20,75 @@ from typing import Any, Sequence
 
 from ..config import DEFAULT_AUDIVERIS_ARGS, DEFAULT_AUDIVERIS_EXE
 from ..models import EngineOptions, EngineResult, EngineStatus
-from ..paths import ensure_dir, windows_no_window_kwargs, write_text_atomic
+from ..paths import (
+    ensure_dir,
+    terminate_process_tree,
+    windows_no_window_kwargs,
+    write_text_atomic,
+)
 from .base import EngineError, OmrEngine
 
 _VERSION_RE = re.compile(r"Version:\s*([^\s]+)")
 _JAVA_RE = re.compile(r"Java VM:\s*(.+)")
+_SHEETS_RE = re.compile(r"\b(\d+)\s+sheets?\s+in\b", re.IGNORECASE)
+_STEP_RE = re.compile(r"\[[^\]#]*#(\d+)\]\s+StepMonitoring\s+\d+\s+\|\s+([A-Z_]+)")
+_STEP_PHASES = {
+    "LOAD": "页面预处理",
+    "BINARY": "页面预处理",
+    "SCALE": "页面预处理",
+    "GRID": "识别五线谱与谱号",
+    "HEADERS": "识别五线谱与谱号",
+    "STEM_SEEDS": "识别音符与符干",
+    "BEAMS": "识别音符与符干",
+    "LEDGERS": "识别音符与符干",
+    "HEADS": "识别音符与符干",
+    "STEMS": "识别音符与符干",
+    "REDUCTION": "识别音符与符干",
+    "CUE_BEAMS": "识别音符与符干",
+    "TEXTS": "分析小节与和弦",
+    "MEASURES": "分析小节与和弦",
+    "CHORDS": "分析小节与和弦",
+    "CURVES": "分析小节与和弦",
+    "SYMBOLS": "解析符号与节奏",
+    "LINKS": "解析符号与节奏",
+    "RHYTHMS": "解析符号与节奏",
+    "PAGE": "解析符号与节奏",
+}
+
+
+class _AudiverisProgressParser:
+    """Map measured Audiveris 5.11.0 batch log lines into compact UI stages."""
+
+    def __init__(self) -> None:
+        self.total_sheets: int | None = None
+        self._last_stage: str | None = None
+
+    def feed(self, line: str) -> str | None:
+        stage: str | None = None
+        sheets_match = _SHEETS_RE.search(line)
+        if sheets_match:
+            try:
+                self.total_sheets = int(sheets_match.group(1))
+                stage = f"已加载 PDF（共 {self.total_sheets} 页），准备识别…"
+            except ValueError:
+                pass
+        elif (step_match := _STEP_RE.search(line)) is not None:
+            sheet = step_match.group(1)
+            step = step_match.group(2)
+            phase = _STEP_PHASES.get(step, step)
+            if self.total_sheets:
+                stage = f"第 {sheet}/{self.total_sheets} 页 · {phase}"
+            else:
+                stage = f"第 {sheet} 页 · {phase}"
+        elif "Exporting sheet(s):" in line:
+            stage = "正在导出 MusicXML…"
+        elif "Score " in line and "exported to" in line:
+            stage = "引擎导出完成…"
+
+        if stage and stage != self._last_stage:
+            self._last_stage = stage
+            return stage
+        return None
 _PROBE_LOCK = threading.Lock()
 _PROBE_CACHE: dict[tuple[str, int, int], tuple[float, EngineStatus]] = {}
 _PROBE_FAIL_TTL = 30.0
@@ -166,6 +230,15 @@ class AudiverisEngine(OmrEngine):
             write_text_atomic(log_path, message + "\n")
             raise EngineError("INPUT_NOT_FOUND", message, log_path=log_path)
 
+        if options.cancel_event is not None and options.cancel_event.is_set():
+            write_text_atomic(log_path, "[cancelled by user]\n")
+            raise EngineError(
+                "ENGINE_CANCELLED",
+                "转换任务已取消",
+                log_path=log_path,
+                details={"engine": self.name},
+            )
+
         out_dir = job_path / "audiveris_out"
         ensure_dir(out_dir)
         args = [
@@ -178,31 +251,18 @@ class AudiverisEngine(OmrEngine):
         header = f"$ {exe} {' '.join(args)}\n\n"
         started = time.monotonic()
         try:
-            completed = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 shell=False,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=options.timeout_seconds,
+                bufsize=1,
                 cwd=str(job_path),
                 **windows_no_window_kwargs(),
             )
-        except subprocess.TimeoutExpired as exc:
-            output = _as_text(exc.stdout) + "\n" + _as_text(exc.stderr)
-            write_text_atomic(
-                log_path,
-                header
-                + f"[timeout after {options.timeout_seconds}s]\n"
-                + output,
-            )
-            raise EngineError(
-                "ENGINE_TIMEOUT",
-                f"Audiveris timed out after {options.timeout_seconds}s",
-                log_path=log_path,
-                details={"engine": self.name, "timeout_seconds": options.timeout_seconds},
-            ) from exc
         except OSError as exc:
             write_text_atomic(log_path, header + f"[launch failed] {exc}\n")
             raise EngineError(
@@ -211,16 +271,107 @@ class AudiverisEngine(OmrEngine):
                 log_path=log_path,
             ) from exc
 
-        duration = time.monotonic() - started
-        combined = header + _as_text(completed.stdout) + _as_text(completed.stderr)
-        write_text_atomic(log_path, combined)
+        chunks: list[str] = [header]
+        parser = _AudiverisProgressParser()
+        log_lock = threading.Lock()
+        log_fh = open(log_path, "w", encoding="utf-8", errors="replace", newline="\n")
+        log_fh.write(header)
+        log_fh.flush()
 
-        if completed.returncode != 0:
+        def _drain_stdout() -> None:
+            stream = proc.stdout
+            if stream is None:
+                return
+            try:
+                for line in stream:
+                    with log_lock:
+                        chunks.append(line)
+                        try:
+                            log_fh.write(line)
+                            log_fh.flush()
+                        except Exception:
+                            pass
+                    stage = parser.feed(line)
+                    if stage and options.on_progress is not None:
+                        try:
+                            options.on_progress(stage)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            finally:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+        reader = threading.Thread(
+            target=_drain_stdout, name="pdf2score-audiveris-log", daemon=True
+        )
+        reader.start()
+
+        cancelled = False
+        timed_out = False
+        try:
+            while proc.poll() is None:
+                if options.cancel_event is not None and options.cancel_event.is_set():
+                    cancelled = True
+                    terminate_process_tree(proc)
+                    break
+                if time.monotonic() - started > options.timeout_seconds:
+                    timed_out = True
+                    terminate_process_tree(proc)
+                    break
+                time.sleep(0.1)
+            reader.join(timeout=3.0 if (cancelled or timed_out) else 5.0)
+            if cancelled:
+                with log_lock:
+                    note = "\n[cancelled by user]\n"
+                    chunks.append(note)
+                    log_fh.write(note)
+                    log_fh.flush()
+            elif timed_out:
+                with log_lock:
+                    note = f"\n[timeout after {options.timeout_seconds}s]\n"
+                    chunks.append(note)
+                    log_fh.write(note)
+                    log_fh.flush()
+        finally:
+            try:
+                if proc.stdout is not None and not proc.stdout.closed:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                log_fh.close()
+            except Exception:
+                pass
+
+        if cancelled:
+            raise EngineError(
+                "ENGINE_CANCELLED",
+                "转换任务已取消",
+                log_path=log_path,
+                details={"engine": self.name},
+            )
+        if timed_out:
+            raise EngineError(
+                "ENGINE_TIMEOUT",
+                f"Audiveris timed out after {options.timeout_seconds}s",
+                log_path=log_path,
+                details={"engine": self.name, "timeout_seconds": options.timeout_seconds},
+            )
+
+        duration = time.monotonic() - started
+        combined = "".join(chunks)
+        returncode = proc.returncode if proc.returncode is not None else -1
+
+        if returncode != 0:
             raise EngineError(
                 "ENGINE_FAILED",
-                f"Audiveris exited with code {completed.returncode}",
+                f"Audiveris exited with code {returncode}",
                 log_path=log_path,
-                details={"engine": self.name, "returncode": completed.returncode},
+                details={"engine": self.name, "returncode": returncode},
             )
 
         candidates = [
@@ -233,7 +384,7 @@ class AudiverisEngine(OmrEngine):
                 "ENGINE_NO_OUTPUT",
                 "Audiveris finished but exported no MusicXML (.mxl/.musicxml)",
                 log_path=log_path,
-                details={"engine": self.name, "returncode": completed.returncode},
+                details={"engine": self.name, "returncode": returncode},
             )
         candidates.sort(
             key=lambda item: (
@@ -256,5 +407,5 @@ class AudiverisEngine(OmrEngine):
             raw_format=raw_xml.suffix.lower().lstrip("."),
             log_path=log_path,
             duration_seconds=duration,
-            returncode=completed.returncode,
+            returncode=returncode,
         )

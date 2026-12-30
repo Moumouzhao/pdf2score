@@ -23,14 +23,32 @@ from pathlib import Path
 from pdf2score import paths
 
 
+MAX_DESKTOP_LOG_BYTES = 2 * 1024 * 1024
+
+
+def _rotate_log_if_needed(path: Path, max_bytes: int = MAX_DESKTOP_LOG_BYTES) -> None:
+    """Rotate a log file to ``<name>.1`` once it reaches ``max_bytes``."""
+    if max_bytes <= 0:
+        return
+    try:
+        if path.is_file() and path.stat().st_size >= max_bytes:
+            backup = path.with_name(path.name + ".1")
+            os.replace(path, backup)
+    except OSError:
+        pass
+
+
 class _LogFileStream:
     """Minimal text stream writing to logs/desktop.log (safe without console)."""
 
     encoding = "utf-8"
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, max_bytes: int = MAX_DESKTOP_LOG_BYTES) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh = open(path, "a", encoding="utf-8", errors="replace", buffering=1)
+        self._path = Path(path)
+        self._max_bytes = max_bytes
+        _rotate_log_if_needed(self._path, self._max_bytes)
+        self._fh = open(self._path, "a", encoding="utf-8", errors="replace", buffering=1)
         self._lock = threading.Lock()
 
     def write(self, text: str) -> int:
@@ -40,6 +58,19 @@ class _LogFileStream:
             try:
                 self._fh.write(text)
                 self._fh.flush()
+                if self._max_bytes > 0 and self._fh.tell() >= self._max_bytes:
+                    try:
+                        self._fh.close()
+                    except Exception:
+                        pass
+                    _rotate_log_if_needed(self._path, self._max_bytes)
+                    self._fh = open(
+                        self._path,
+                        "a",
+                        encoding="utf-8",
+                        errors="replace",
+                        buffering=1,
+                    )
             except Exception:
                 pass
         return len(text)
@@ -48,6 +79,13 @@ class _LogFileStream:
         with self._lock:
             try:
                 self._fh.flush()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._fh.close()
             except Exception:
                 pass
 
@@ -62,6 +100,7 @@ def _append_log(message: str) -> None:
     try:
         path = paths.desktop_log()
         path.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_log_if_needed(path)
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
         with open(path, "a", encoding="utf-8", errors="replace") as handle:
             handle.write(f"{stamp} {message}\n")
@@ -232,8 +271,24 @@ def main() -> int:
         f"resources={paths.resource_dir()}"
     )
     server = None
+    manager = None
     thread: threading.Thread | None = None
     mutex_handle: int | None = None
+    shutting_down = threading.Event()
+
+    def shutdown_all() -> None:
+        if shutting_down.is_set():
+            return
+        shutting_down.set()
+        if manager is not None:
+            try:
+                manager.shutdown(timeout=4.0)
+            except Exception:
+                pass
+        if server is not None:
+            server.should_exit = True
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5)
     try:
         if os.name != "nt":
             raise RuntimeError("desktop build targets Windows only")
@@ -262,6 +317,7 @@ def main() -> int:
 
         port = find_free_port()
         app = create_app()
+        manager = app.state.manager
         # log_config=None + access_log=False: default uvicorn formatters call
         # isatty() on stdout/stderr, which are None in a --noconsole build.
         config = uvicorn.Config(
@@ -297,10 +353,7 @@ def main() -> int:
 
         def on_closed() -> None:
             _append_log("window closed")
-            if server is not None:
-                server.should_exit = True
-            if thread is not None:
-                thread.join(timeout=5)
+            shutdown_all()
 
         window.events.closed += on_closed
         try:
@@ -325,10 +378,7 @@ def main() -> int:
         _message_box(f"pdf2score 启动失败：{exc}\n\n请查看日志：{paths.desktop_log()}")
         return 1
     finally:
-        if server is not None:
-            server.should_exit = True
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=5)
+        shutdown_all()
         _release_single_instance(mutex_handle)
         _append_log("desktop exit")
 

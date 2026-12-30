@@ -319,13 +319,17 @@ Audiveris.exe -batch -export -output <work/<job_id>/audiveris_out> -transcribe <
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/` | 返回 `static/index.html` |
+| GET | `/` | 返回 `static/index.html`（静态资源挂于 `/static/app.css` 与 `/static/app.js`） |
+| GET | `/api/health` | 零开销存活检查 `{"ok": true}` |
 | GET | `/api/engines` | `{defaultEngine, engines:[{name, installed, available, version, executable, message, details, resolvedPath, source}]}` |
 | GET | `/api/settings` | `{dataDir, outputDir, settingsFile, desktop, audiverisPath, audiverisSource, audiverisSaved}` |
-| POST | `/api/settings/audiveris` | Body `{path}`；校验为存在且后缀 `.exe` 的普通文件，写入 `settings.json` 并立即重新探测，返回 `{ok, settings, engines}`；非法 `400 INVALID_AUDIVERIS_PATH` |
+| POST | `/api/settings/audiveris` | Body `{path}`；校验为存在且后缀 `.exe` 的普通文件，写入 `settings.json` 并立即强制重新探测，返回 `{ok, audiverisAvailable, settings, engines}`；非法 `400 INVALID_AUDIVERIS_PATH` |
 | POST | `/api/settings/reveal-data` | Windows 资源管理器打开数据目录 |
-| POST | `/api/convert` | `multipart/form-data`：`file` + `engine`；返回 `{jobId, status}` |
+| POST | `/api/convert` | `multipart/form-data`：`file` + `engine` + `conflict`；返回 `{jobId, status}` |
+| GET | `/api/jobs` | `{jobs, activeCount, queuedCount, total}` |
 | GET | `/api/jobs/{job_id}` | 任务快照；不存在 `404 JOB_NOT_FOUND` |
+| POST | `/api/jobs/{job_id}/cancel` | 取消排队或运行中任务 |
+| POST | `/api/maintenance/cleanup-work` | 清理非活跃临时目录 |
 | GET | `/api/history` | `{entries, outputDir, count}`；每项带 `downloadUrl` |
 | GET | `/api/artifacts/download?file=` | 下载 `.mxl/.musicxml`（`application/octet-stream`，`filename` 保留原产物名） |
 | POST | `/api/history/rename` | Body `{outputFile, displayTitle}`；空/超 160 字符拒绝 |
@@ -379,16 +383,16 @@ Audiveris.exe -batch -export -output <work/<job_id>/audiveris_out> -transcribe <
 
 | 项 | 值 |
 |---|---|
-| 产物目录 | `dist\pdf2score\`（`pdf2score.exe` ~8.3 MB + `_internal\`；189 文件，约 129.6 MB） |
-| 分发压缩包 | `dist\pdf2score-0.1.0-win64.zip`（约 75.8 MB，含 `pdf2score\` 文件夹与 `使用说明.txt`） |
-| 内嵌资源检查 | `_internal\pdf2score\static\index.html`、`_internal\config\engines.toml` 均在包内 |
+| 产物目录 | `dist\pdf2score\`（`pdf2score.exe` + `_internal\`；已移除未使用的 `pymupdf`，约 36.7 MB） |
+| 分发压缩包 | `dist\pdf2score-0.1.0-win64.zip`（如需分发请基于最新 `dist\pdf2score\` 重新压缩） |
+| 内嵌资源检查 | `_internal\pdf2score\static\index.html` / `app.css` / `app.js`、`_internal\config\engines.toml` 均在包内 |
 
 ### 10.3 分发给他人
 - **必须发整个文件夹或 zip**，只发 `pdf2score.exe` 无法运行。
 - 接收方要求：Windows 10/11 64 位；WebView2 Runtime（Win11 自带，Win10 缺失会弹窗引导）；**自行安装 Audiveris**（`Audiveris-5.11.0.msi` 等自带 JRE 的官方 Windows 包；程序内可手动指定路径）。
 - 未做代码签名：首次运行可能出现 SmartScreen「Windows 已保护你的电脑」，需点「更多信息 → 仍要运行」。
 - 数据与卸载：程序不写注册表；用户数据在 `%LOCALAPPDATA%\pdf2score\`；删除程序文件夹即卸载，用户数据需手动清理。
-- 合规状态：目前仓库**尚无 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`**，对外分发前建议补齐（Audiveris 为 AGPL-3.0，以独立进程调用、不随包分发；pywebview / PyInstaller / PyMuPDF 等按各自许可声明）。
+- 合规状态：已补充 `THIRD_PARTY_NOTICES.md`（Audiveris 为 AGPL-3.0，以独立进程调用、不随包分发；未使用的 PyMuPDF 已移除）；项目自身 `LICENSE` 如需对外开源可按需补充。
 
 ---
 
@@ -446,16 +450,18 @@ enabled = false
 |---|---|---|
 | `src/pdf2score/cli.py` | CLI：`convert`（退出码 0/3/1）、`verify`、`engines`、`ui` | stdout 输出 JSON，日志尾部走 stderr |
 | `src/pdf2score/pipeline.py` | 唯一转换主干 | `convert_pdf(pdf, engine=..., output=..., output_format=..., root=..., timeout_seconds=...)` |
+| `src/pdf2score/engines/registry.py` | 统一引擎注册表 | `ENGINE_NAMES`、`build_engine()`、`probe_all_engines()`，CLI 与 Web 共用 |
 | `src/pdf2score/engines/base.py` | `OmrEngine` ABC + `EngineError` | `to_dict()` 结构化错误 |
-| `src/pdf2score/engines/audiveris.py` | Audiveris 适配器 | 探测版本、参数模板替换、输出定位、错误分类 |
+| `src/pdf2score/engines/audiveris.py` | Audiveris 适配器 | 探测缓存、流式 `Popen` 进度解析与取消、无黑框标志、错误分类 |
 | `src/pdf2score/engines/homr.py` | homr 占位 | 恒「未安装」；`ENGINE_NOT_INSTALLED` |
-| `src/pdf2score/mxl.py` | MusicXML 规范化与 `.mxl` 打包/解包 | `normalize_musicxml_bytes`、`pack_mxl`、`read_mxl_xml_bytes`、`write_musicxml`、`repack_to_mxl` |
-| `src/pdf2score/verify.py` | 质检核心 | 11 字段摘要；`verify_file()`、`main()` |
+| `src/pdf2score/mxl.py` | MusicXML 规范化与 `.mxl` 打包/解包 | `normalize_musicxml`、`pack_mxl`、解压上限校验、`write_musicxml`、`repack_to_mxl` |
+| `src/pdf2score/verify.py` | 质检核心 | 11 字段摘要；`verify_element()`、`verify_xml_bytes()`、`verify_file()`、`main()` |
 | `verify_musicxml.py` | 根目录薄入口 | 等价于 `python -m pdf2score.verify` |
-| `src/pdf2score/catalog.py` | 清单 | `list_entries`、`register_conversion`、`update_display_title`、`delete_entry`、`resolve_artifact` |
-| `src/pdf2score/web.py` | FastAPI 应用 + `JobManager` | `create_app()`、`run_ui()`、`main()` |
-| `src/pdf2score/desktop.py` | 无控制台桌面入口 | uvicorn + pywebview + WebView2 检测 + `DesktopApi` |
-| `src/pdf2score/static/index.html` | 单页前端 | 原生 HTML/CSS/JS，无构建链、无外链 |
+| `src/pdf2score/catalog.py` | 清单 | 线程锁保护；`list_entries`、`register_conversion`、`update_display_title`、`delete_entry`、`resolve_artifact` |
+| `src/pdf2score/web.py` | FastAPI 应用 + `JobManager` | 本机 Host/Origin 安全中间件、队列取消/列表、上传自动清理、`create_app()`、`run_ui()` |
+| `src/pdf2score/desktop.py` | 无控制台桌面入口 | uvicorn + pywebview + 单实例互斥锁 + 日志 2 MB 轮转 + 退出清理子进程树 |
+| `src/pdf2score/static/` | 零构建链前端 | `index.html` + `app.css` + `app.js`（多文件排队、Modal/Toast、无外链） |
+| `THIRD_PARTY_NOTICES.md` | 第三方许可声明 | 外部 Audiveris 边界与运行期依赖清单 |
 | `src/pdf2score/paths.py` | 目录解析/暂存/原子写/日志尾部 | 开发态、冻结态、环境变量三模式 |
 | `src/pdf2score/config.py` | 配置与探测 | `load_config`、`load_settings`、`save_settings`、`resolve_audiveris_executable` |
 | `src/pdf2score/models.py` | 数据类 | `EngineStatus`、`EngineOptions`、`EngineResult`、`ConversionResult` |

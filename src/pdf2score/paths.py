@@ -16,6 +16,7 @@ import sys
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_DIR_NAME = "pdf2score"
@@ -154,6 +155,10 @@ def stage_input_pdf(pdf_path: Path | str, job_dir: Path | str) -> Path:
         raise FileNotFoundError(f"input PDF not found: {src}")
     if src.suffix.lower() != ".pdf":
         raise ValueError(f"input must be a .pdf file: {src.name}")
+    with src.open("rb") as handle:
+        head = handle.read(5)
+    if head != b"%PDF-":
+        raise ValueError(f"input file does not start with %PDF-: {src.name}")
     dest = Path(job_dir) / "input.pdf"
     ensure_dir(dest.parent)
     shutil.copy2(src, dest)
@@ -207,3 +212,107 @@ def windows_no_window_kwargs() -> dict[str, int]:
         if flag:
             return {"creationflags": flag}
     return {}
+
+
+def terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """Terminate a subprocess and its descendant tree (best effort)."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                shell=False,
+                capture_output=True,
+                timeout=10,
+                **windows_no_window_kwargs(),
+            )
+        except Exception:
+            pass
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+
+
+def _path_size_bytes(target: Path) -> int:
+    try:
+        if target.is_file() or target.is_symlink():
+            return target.stat().st_size
+        if target.is_dir():
+            total = 0
+            for item in target.rglob("*"):
+                try:
+                    if item.is_file():
+                        total += item.stat().st_size
+                except OSError:
+                    continue
+            return total
+    except OSError:
+        return 0
+    return 0
+
+
+def cleanup_path_quiet(path: Path | str | None) -> int:
+    """Delete a file or directory quietly and return freed byte estimate."""
+    if path is None:
+        return 0
+    target = Path(path)
+    if not target.exists() and not target.is_symlink():
+        return 0
+    freed = _path_size_bytes(target)
+    try:
+        if target.is_file() or target.is_symlink():
+            target.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(target, ignore_errors=True)
+    except OSError:
+        return 0
+    return freed
+
+
+_JOB_DIR_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+
+
+def prune_work_dirs(
+    work_root: Path | str,
+    *,
+    keep: int = 10,
+    exclude: set[str] | None = None,
+) -> tuple[int, int]:
+    """Remove oldest job work directories beyond ``keep``.
+
+    Only direct child directories matching ``YYYYMMDDTHHMMSSZ-<8hex>`` are
+    eligible; ``web_uploads`` and other files are never touched.
+    """
+    base = Path(work_root)
+    if not base.is_dir():
+        return 0, 0
+    excluded = set(exclude or ())
+    try:
+        job_dirs = [
+            item
+            for item in base.iterdir()
+            if item.is_dir() and _JOB_DIR_RE.fullmatch(item.name)
+        ]
+    except OSError:
+        return 0, 0
+    job_dirs.sort(key=lambda item: item.name, reverse=True)
+    keep_count = max(0, int(keep))
+    removed = 0
+    freed = 0
+    for item in job_dirs[keep_count:]:
+        if item.name in excluded:
+            continue
+        size = cleanup_path_quiet(item)
+        if not item.exists():
+            removed += 1
+            freed += size
+    return removed, freed

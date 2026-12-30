@@ -9,15 +9,9 @@ from pathlib import Path
 from typing import Sequence
 
 from . import paths
-from .config import (
-    LOG_TAIL_LIMIT,
-    AppConfig,
-    load_config,
-    resolve_audiveris_executable,
-)
-from .engines.audiveris import AudiverisEngine
-from .engines.base import EngineError, OmrEngine
-from .engines.homr import HomrEngine
+from .config import LOG_TAIL_LIMIT, load_config
+from .engines.base import EngineError
+from .engines.registry import build_engine, list_engine_names, probe_all_engines
 from .paths import read_text, tail_lines
 from .pipeline import convert_pdf
 from .verify import VerifyError, verify_file
@@ -29,16 +23,6 @@ def _configure_stdio() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-
-
-def _build_engine(name: str, config: AppConfig) -> OmrEngine:
-    if name == "audiveris":
-        resolved, _ = resolve_audiveris_executable(config, data_dir=paths.data_dir())
-        executable = resolved or config.audiveris_executable
-        return AudiverisEngine(executable, config.audiveris_args)
-    if name == "homr":
-        return HomrEngine()
-    raise ValueError(f"unknown engine: {name}")
 
 
 def _print_log_tail(log_path: Path, limit: int) -> None:
@@ -62,7 +46,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     try:
         if args.timeout is not None and args.timeout <= 0:
             raise ValueError("--timeout must be a positive integer")
-        engine = _build_engine(engine_name, config)
+        engine = build_engine(engine_name, config, data_dir=paths.data_dir())
         result = convert_pdf(
             args.pdf,
             engine=engine,
@@ -70,6 +54,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             output_format=args.format,
             root=None,
             timeout_seconds=args.timeout or config.timeout_seconds,
+            conflict=args.conflict,
         )
     except EngineError as exc:
         _print_log_tail(log_path, config.log_tail_lines)
@@ -131,10 +116,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _cmd_engines(args: argparse.Namespace) -> int:
     config = load_config()
-    statuses = [
-        _build_engine("audiveris", config).probe().to_dict(),
-        _build_engine("homr", config).probe().to_dict(),
-    ]
+    statuses = probe_all_engines(config, data_dir=paths.data_dir())
     print(json.dumps({"engines": statuses}, ensure_ascii=True, indent=2))
     return 0
 
@@ -154,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     convert = sub.add_parser("convert", help="convert one PDF and emit a QC JSON summary")
     convert.add_argument("pdf", help="input PDF path")
-    convert.add_argument("--engine", choices=["audiveris", "homr"], default=None)
+    convert.add_argument("--engine", choices=list(list_engine_names()), default=None)
     convert.add_argument(
         "--out",
         default=None,
@@ -165,6 +147,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["mxl", "musicxml", "both"],
         default="mxl",
         help="output format (default: mxl)",
+    )
+    convert.add_argument(
+        "--conflict",
+        choices=["overwrite", "rename"],
+        default="overwrite",
+        help="output filename conflict policy (default: overwrite)",
     )
     convert.add_argument("--timeout", type=int, default=None, help="engine timeout in seconds")
     convert.set_defaults(func=_cmd_convert)

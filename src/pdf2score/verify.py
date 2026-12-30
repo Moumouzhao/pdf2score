@@ -131,9 +131,9 @@ def _tie_key(
     return (part_index, staff, voice, step, round(alter, 6), octave)
 
 
-def verify_file(path: Path | str) -> dict[str, Any]:
-    """Return the 11-field Cadence QC summary for a .mxl/.musicxml file."""
-    root = _load_root(path)
+def verify_element(root: ET.Element) -> dict[str, Any]:
+    """Return the 11-field Cadence QC summary for a parsed XML root element."""
+    _strip_namespaces(root)
     format_name = _local_name(root.tag) if isinstance(root.tag, str) else "unknown"
     warnings: list[str] = []
     if format_name != "score-partwise":
@@ -208,7 +208,7 @@ def verify_file(path: Path | str) -> dict[str, Any]:
     valid_fingerings = 0
     invalid_fingerings = 0
     for fingering in root.iter("fingering"):
-        if fingering.text in _VALID_FINGERINGS:
+        if (fingering.text or "").strip() in _VALID_FINGERINGS:
             valid_fingerings += 1
         else:
             invalid_fingerings += 1
@@ -253,6 +253,20 @@ def verify_file(path: Path | str) -> dict[str, Any]:
     }
     assert tuple(summary.keys()) == SUMMARY_KEYS
     return summary
+
+
+def verify_xml_bytes(raw: bytes) -> dict[str, Any]:
+    """Parse raw MusicXML bytes and return the 11-field QC summary."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise VerifyError(f"malformed MusicXML: {exc}") from exc
+    return verify_element(root)
+
+
+def verify_file(path: Path | str) -> dict[str, Any]:
+    """Return the 11-field Cadence QC summary for a .mxl/.musicxml file."""
+    return verify_element(_load_root(path))
 
 
 def _configure_stdio() -> None:

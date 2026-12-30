@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH).resolve()
 
 datas = [
-    (str(ROOT / "src" / "pdf2score" / "static" / "index.html"), "pdf2score/static"),
+    (str(ROOT / "src" / "pdf2score" / "static"), "pdf2score/static"),
     (str(ROOT / "config" / "engines.toml"), "config"),
 ]
 
