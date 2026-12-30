@@ -4,6 +4,29 @@
 
 > 当前版本：`0.1.0` ｜ 平台：Windows 10 / 11（64 位）
 
+---
+
+## 快速下载（Windows 64 位免装 Python 版）
+
+- **Releases 页面**：https://github.com/Moumouzhao/pdf2score/releases/latest
+- **直链下载**：[pdf2score-0.1.0-win64.zip](https://github.com/Moumouzhao/pdf2score/releases/download/v0.1.0/pdf2score-0.1.0-win64.zip)（约 16.96 MB）
+
+1. 将下载的压缩包**完整解压**到任意目录（不要只在压缩包内双击运行）。
+2. 双击 `pdf2score\pdf2score.exe` 启动桌面窗口（无黑框）。
+3. 需自行独立安装 **Audiveris 5.11.0**（官方 Windows 包自带 JRE，本软件不随包分发 Audiveris）。
+
+---
+
+## 界面预览
+
+### 浅色主界面
+![拾谱 · ScoreLoom 浅色主界面](docs/screenshots/home-light.png)
+
+### 深色主界面
+![拾谱 · ScoreLoom 深色主界面](docs/screenshots/home-dark.png)
+
+### 内置乐谱校对工作台
+![内置乐谱校对工作台](docs/screenshots/proofread-workbench.png)
 
 ---
 
@@ -35,7 +58,7 @@
 
 ### 方式一：Windows 桌面分发版（免装 Python）
 
-1. 将 `dist\pdf2score-0.1.0-win64.zip` **完整解压**到任意目录（请勿只在压缩包内双击运行，也不要只复制单个 `.exe`）。
+1. 前往 [GitHub Releases](https://github.com/Moumouzhao/pdf2score/releases/latest) 下载 `pdf2score-0.1.0-win64.zip`（或使用本地构建产物 `dist\pdf2score-0.1.0-win64.zip`），**完整解压**到任意目录（请勿只在压缩包内双击运行，也不要只复制单个 `.exe`）。
 2. 双击 `pdf2score\pdf2score.exe` 启动桌面窗口（无黑框，支持浅色 / 深色主题切换）。首次运行如出现 SmartScreen 提示，点击「更多信息 → 仍要运行」。
 3. 若顶栏未自动显示「Audiveris 已就绪」，在页面中点击「选择 Audiveris.exe…」，定位到 `C:\Program Files\Audiveris\Audiveris.exe` 并保存检测。
 4. 拖入一个或多个印刷钢琴谱 `.pdf` 开始转换，完成后可下载 `.mxl`、打开输出目录或在清单中管理。
