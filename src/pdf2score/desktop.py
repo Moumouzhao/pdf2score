@@ -122,7 +122,7 @@ def _setup_log_streams() -> None:
             sys.stderr = stream
 
 
-def _message_box(text: str, title: str = "pdf2score") -> None:
+def _message_box(text: str, title: str = "拾谱 · ScoreLoom") -> None:
     try:
         if os.name == "nt":
             ctypes.windll.user32.MessageBoxW(0, str(text), str(title), 0x10)
@@ -295,7 +295,7 @@ def main() -> int:
         mutex_handle, already_running = _acquire_single_instance(paths.data_dir())
         if already_running:
             _append_log("another desktop instance is already running; exiting")
-            _message_box("pdf2score 已经在运行中，请切换到已打开的窗口。")
+            _message_box("拾谱 · ScoreLoom 已经在运行中，请切换到已打开的窗口。")
             return 0
         if not _webview2_runtime_present():
             _append_log("WebView2 runtime not detected")
@@ -340,12 +340,12 @@ def main() -> int:
 
         api = DesktopApi()
         window = webview.create_window(
-            "pdf2score",
+            "拾谱 · ScoreLoom",
             url,
-            width=1060,
-            height=760,
-            min_size=(780, 560),
-            background_color="#FAFAFA",
+            width=1180,
+            height=800,
+            min_size=(840, 600),
+            background_color="#F6F1E7",
             js_api=api,
             text_select=True,
         )
@@ -375,7 +375,7 @@ def main() -> int:
         return 0
     except Exception as exc:
         _append_log("fatal: " + traceback.format_exc())
-        _message_box(f"pdf2score 启动失败：{exc}\n\n请查看日志：{paths.desktop_log()}")
+        _message_box(f"拾谱 · ScoreLoom 启动失败：{exc}\n\n请查看日志：{paths.desktop_log()}")
         return 1
     finally:
         shutdown_all()

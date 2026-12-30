@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import catalog, paths, pipeline
+from . import ai_assist, catalog, paths, pipeline, preprocess, score_editor
 from .catalog import CatalogError
 from .config import (
     LOG_TAIL_LIMIT,
@@ -38,6 +38,7 @@ from .engines.base import EngineError
 from .engines.registry import build_engine, list_engine_names, probe_all_engines
 from .models import ConversionResult
 from .paths import cleanup_path_quiet, ensure_dir, new_job_id, prune_work_dirs, read_text, tail_lines
+from .postprocess import PostprocessOptions
 
 REPO_ROOT = pipeline.REPO_ROOT
 DEFAULT_HOST = "127.0.0.1"
@@ -80,6 +81,10 @@ class Job:
     original_name: str
     input_path: Path
     conflict: str = "overwrite"
+    sheets: tuple[str, ...] = ()
+    auto_fix: bool = False
+    merge_parts: bool = True
+    default_tempo: int | None = None
     upload_dir: Path | None = None
     status: str = "queued"
     stage: str = "排队中"
@@ -144,6 +149,10 @@ class JobManager:
         *,
         upload_dir: Path | None = None,
         conflict: str = "overwrite",
+        sheets: tuple[str, ...] = (),
+        auto_fix: bool = False,
+        merge_parts: bool = True,
+        default_tempo: int | None = None,
     ) -> Job:
         job_id = new_job_id()
         job = Job(
@@ -152,6 +161,10 @@ class JobManager:
             original_name=original_name,
             input_path=Path(input_path),
             conflict=conflict,
+            sheets=tuple(sheets),
+            auto_fix=bool(auto_fix),
+            merge_parts=bool(merge_parts),
+            default_tempo=default_tempo,
             upload_dir=Path(upload_dir) if upload_dir is not None else None,
         )
         with self._lock:
@@ -378,6 +391,21 @@ class JobManager:
 
         try:
             engine = build_engine(job.engine, config, data_dir=self.root)
+            pp_opts = None
+            if job.auto_fix or job.default_tempo is not None:
+                pp_opts = PostprocessOptions(
+                    merge_piano_parts=job.merge_parts,
+                    fix_unmatched_ties=True,
+                    clean_fingerings=True,
+                    default_tempo=job.default_tempo,
+                )
+            extra_kwargs: dict[str, Any] = {}
+            if job.sheets:
+                extra_kwargs["sheets"] = job.sheets
+            if job.auto_fix or pp_opts is not None:
+                extra_kwargs["auto_fix"] = True
+                extra_kwargs["postprocess_options"] = pp_opts
+            extra_kwargs["save_source_pdf"] = True
             result = self.convert_fn(
                 job.input_path,
                 engine=engine,
@@ -388,6 +416,7 @@ class JobManager:
                 cancel_event=job.cancel_event,
                 on_progress=_on_progress,
                 conflict=job.conflict,
+                **extra_kwargs,
             )
         except EngineError as exc:
             tail = self._read_log_tail(exc.log_path)
@@ -473,6 +502,42 @@ class RevealBody(BaseModel):
     outputFile: str | None = None
 
 
+class ScoreEditBody(BaseModel):
+    outputFile: str
+    noteUpdates: list[dict[str, Any]] = []
+    deleteNotes: list[str] = []
+    addNotes: list[dict[str, Any]] = []
+    meta: dict[str, Any] | None = None
+    autoFix: bool = False
+    mergePianoParts: bool = True
+    fixOutOfRange: bool = False
+
+
+class ScoreFileBody(BaseModel):
+    outputFile: str
+
+
+class ScoreCompareBody(BaseModel):
+    outputFile: str
+    against: str = "backup"
+    otherFile: str | None = None
+
+
+class AiSettingsBody(BaseModel):
+    enabled: bool = False
+    provider: str = "gemini"
+    baseUrl: str = ""
+    model: str = ""
+    apiKey: str | None = None
+    clearApiKey: bool = False
+
+
+class ScoreAiAssistBody(BaseModel):
+    outputFile: str
+    mode: str = "metadata"
+    measures: list[int] | None = None
+
+
 def _reveal_in_explorer(target: Path, select: bool) -> None:
     if os.name != "nt":
         raise HTTPException(
@@ -499,7 +564,7 @@ def create_app(
     convert_fn: Callable[..., ConversionResult] | None = None,
 ) -> FastAPI:
     root_path = Path(root).resolve() if root is not None else paths.data_dir().resolve()
-    for sub in ("output", "work", "logs", "config"):
+    for sub in ("output", "work", "logs", "config", "sources", "backups"):
         ensure_dir(root_path / sub)
     manager = JobManager(root_path, convert_fn=convert_fn)
     app = FastAPI(title="pdf2score", docs_url=None, redoc_url=None, openapi_url=None)
@@ -563,6 +628,7 @@ def create_app(
             "audiverisPath": str(resolved) if resolved else "",
             "audiverisSource": source,
             "audiverisSaved": str(settings.get("audiveris_path") or ""),
+            "aiAssist": ai_assist.public_ai_settings(settings),
         }
 
     def _http_error(exc: Exception) -> HTTPException:
@@ -643,11 +709,45 @@ def create_app(
         _reveal_in_explorer(root_path, select=False)
         return {"ok": True, "dataDir": str(root_path)}
 
+    @app.post("/api/settings/ai")
+    def api_set_ai_settings(body: AiSettingsBody) -> dict[str, Any]:
+        current = load_settings(root_path)
+        prev_ai = ai_assist.normalize_ai_settings(current.get("ai_assist"))
+        next_key = "" if body.clearApiKey else (
+            body.apiKey.strip() if body.apiKey is not None else prev_ai["apiKey"]
+        )
+        next_ai = ai_assist.normalize_ai_settings(
+            {
+                "enabled": body.enabled,
+                "provider": body.provider,
+                "baseUrl": body.baseUrl,
+                "model": body.model,
+                "apiKey": next_key,
+            }
+        )
+        save_settings({"ai_assist": next_ai}, root_path)
+        return {"ok": True, "aiAssist": ai_assist.public_ai_settings({"ai_assist": next_ai})}
+
+    @app.get("/api/diagnostics/env")
+    def api_diagnostics_env() -> dict[str, Any]:
+        return {"ocr": preprocess.check_audiveris_ocr()}
+
+    @app.post("/api/diagnostics/reveal-tessdata")
+    def api_reveal_tessdata() -> dict[str, Any]:
+        target = preprocess.audiveris_tessdata_dir()
+        ensure_dir(target)
+        _reveal_in_explorer(target, select=False)
+        return {"ok": True, "tessdataDir": str(target)}
+
     @app.post("/api/convert")
     async def api_convert(
         file: UploadFile = File(...),
         engine: str = Form("audiveris"),
         conflict: str = Form("overwrite"),
+        sheets: str = Form(""),
+        autoFix: bool = Form(False),
+        mergeParts: bool = Form(True),
+        defaultTempo: str = Form(""),
     ) -> dict[str, Any]:
         engine_name = (engine or "").strip().lower()
         if engine_name not in ALLOWED_ENGINES:
@@ -661,6 +761,22 @@ def create_app(
                 status_code=400,
                 detail={"code": "INVALID_CONFLICT", "message": f"未知同名策略: {conflict}"},
             )
+        try:
+            sheet_tokens = preprocess.parse_sheet_selection(sheets)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_SHEETS", "message": str(exc)},
+            ) from exc
+        parsed_tempo: int | None = None
+        if (defaultTempo or "").strip():
+            raw_t = defaultTempo.strip()
+            if not raw_t.isdigit() or not (20 <= int(raw_t) <= 320):
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "INVALID_TEMPO", "message": "默认速度需为 20–320 的整数 BPM"},
+                )
+            parsed_tempo = int(raw_t)
         raw_name = (file.filename or "").replace("\\", "/").split("/")[-1].strip()
         if not raw_name or not raw_name.lower().endswith(".pdf"):
             raise HTTPException(
@@ -704,6 +820,10 @@ def create_app(
                 engine_name,
                 upload_dir=upload_dir,
                 conflict=conflict_mode,
+                sheets=sheet_tokens,
+                auto_fix=autoFix,
+                merge_parts=mergeParts,
+                default_tempo=parsed_tempo,
             )
         except HTTPException:
             cleanup_path_quiet(upload_dir)
@@ -769,6 +889,121 @@ def create_app(
             media_type="application/octet-stream",
             filename=target.name,
         )
+
+    @app.get("/api/artifacts/source-pdf")
+    def api_source_pdf(file: str) -> FileResponse:
+        try:
+            rel = catalog.normalize_rel_path(file)
+            catalog.resolve_artifact(app.state.output_dir, rel)
+        except (CatalogError, FileNotFoundError) as exc:
+            raise _http_error(exc) from exc
+        src_pdf = paths.source_pdf_path(root_path, rel)
+        if not src_pdf.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "SOURCE_PDF_NOT_FOUND", "message": "未找到对应的原 PDF"},
+            )
+        return FileResponse(
+            src_pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": "inline"},
+        )
+
+    @app.get("/api/score")
+    def api_get_score(file: str) -> dict[str, Any]:
+        try:
+            rel = catalog.normalize_rel_path(file)
+            target = catalog.resolve_artifact(app.state.output_dir, rel)
+            model = score_editor.load_score_model(target)
+        except (CatalogError, FileNotFoundError) as exc:
+            raise _http_error(exc) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "SCORE_PARSE_ERROR", "message": str(exc)},
+            ) from exc
+        has_source = paths.source_pdf_path(root_path, rel).is_file()
+        has_backup = paths.backup_mxl_path(root_path, rel).is_file()
+        return {
+            "ok": True,
+            "outputFile": rel,
+            "hasSourcePdf": has_source,
+            "sourcePdfUrl": (
+                "/api/artifacts/source-pdf?file=" + quote(rel, safe="")
+                if has_source
+                else ""
+            ),
+            "hasBackup": has_backup,
+            "model": model,
+        }
+
+    @app.post("/api/score/edit")
+    def api_edit_score(body: ScoreEditBody) -> dict[str, Any]:
+        try:
+            return score_editor.apply_score_edits(
+                root_path, body.outputFile, body.model_dump()
+            )
+        except (CatalogError, FileNotFoundError, ValueError) as exc:
+            raise _http_error(exc) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "SCORE_EDIT_FAILED", "message": str(exc)},
+            ) from exc
+
+    @app.post("/api/score/restore")
+    def api_restore_score(body: ScoreFileBody) -> dict[str, Any]:
+        try:
+            return score_editor.restore_original(root_path, body.outputFile)
+        except (CatalogError, FileNotFoundError) as exc:
+            raise _http_error(exc) from exc
+
+    @app.post("/api/score/compare")
+    def api_compare_score(body: ScoreCompareBody) -> dict[str, Any]:
+        try:
+            rel = catalog.normalize_rel_path(body.outputFile)
+            current = catalog.resolve_artifact(app.state.output_dir, rel)
+            if body.against == "backup":
+                other = paths.backup_mxl_path(root_path, rel)
+                if not other.is_file():
+                    raise FileNotFoundError("尚无编辑前原版备份可供对比")
+                label = "编辑前原版"
+            else:
+                if not body.otherFile:
+                    raise CatalogError("请选择要比对的另一份产物")
+                other_rel = catalog.normalize_rel_path(body.otherFile)
+                other = catalog.resolve_artifact(app.state.output_dir, other_rel)
+                label = other_rel
+            diff = score_editor.compare_scores(current, other)
+        except (CatalogError, FileNotFoundError) as exc:
+            raise _http_error(exc) from exc
+        return {"ok": True, "label": label, **diff}
+
+    @app.post("/api/score/ai-assist")
+    def api_score_ai_assist(body: ScoreAiAssistBody) -> dict[str, Any]:
+        try:
+            rel = catalog.normalize_rel_path(body.outputFile)
+            target = catalog.resolve_artifact(app.state.output_dir, rel)
+            model = score_editor.load_score_model(target)
+        except (CatalogError, FileNotFoundError) as exc:
+            raise _http_error(exc) from exc
+        src_pdf = paths.source_pdf_path(root_path, rel)
+        settings = load_settings(root_path)
+        try:
+            result = ai_assist.run_ai_assist(
+                body.mode,
+                model,
+                pdf_path=src_pdf if src_pdf.is_file() else None,
+                ai_config=settings.get("ai_assist"),
+                measures=body.measures,
+            )
+        except ai_assist.AiAssistError as exc:
+            status = 400 if exc.code in ("AI_NOT_CONFIGURED", "INVALID_AI_MODE") else 502
+            raise HTTPException(
+                status_code=status,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
+        return {"ok": True, **result}
 
     @app.post("/api/history/rename")
     def api_rename(body: RenameBody) -> dict[str, Any]:

@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import paths
+
 INDEX_NAME = "index.json"
 INDEX_VERSION = 1
 ALLOWED_SUFFIXES = (".mxl", ".musicxml")
@@ -134,6 +136,7 @@ def register_conversion(
     engine_version: str | None = None,
     elapsed_seconds: float | None = None,
     summary: dict[str, Any] | None = None,
+    postprocess_report: dict[str, Any] | None = None,
     created_at: str | None = None,
 ) -> dict[str, Any]:
     """Upsert the catalog record for one converted artifact."""
@@ -163,6 +166,8 @@ def register_conversion(
         "historical": False,
         "external": external,
     }
+    if postprocess_report is not None:
+        record["postprocess"] = postprocess_report
     with _INDEX_LOCK:
         data = _read_index(base)
         data["entries"] = [
@@ -334,4 +339,43 @@ def delete_entry(
         else:
             data["ignored"] = [item for item in data["ignored"] if item != rel]
         _write_index(base, data)
+    if file_deleted:
+        root_dir = base.resolve().parent
+        for linked in (
+            paths.source_pdf_path(root_dir, rel),
+            paths.backup_mxl_path(root_dir, rel),
+        ):
+            try:
+                if linked.is_file():
+                    linked.unlink(missing_ok=True)
+            except OSError:
+                pass
     return {"deleted": rel, "fileDeleted": file_deleted, "recordRemoved": removed_record}
+
+
+def refresh_entry_summary(
+    output_dir: Path | str,
+    output_file: str,
+    summary: dict[str, Any],
+) -> dict[str, Any]:
+    """Update summary, warnings and file size after an in-place score edit."""
+    base = Path(output_dir)
+    rel = normalize_rel_path(output_file)
+    with _INDEX_LOCK:
+        target = resolve_artifact(base, rel)
+        data = _read_index(base)
+        existing: dict[str, Any] | None = None
+        for item in data["entries"]:
+            if item.get("outputFile") == rel:
+                existing = item
+                break
+        if existing is None:
+            existing = _historical_record(base, rel)
+            data["entries"].append(existing)
+        existing["summary"] = summary
+        existing["warnings"] = list(summary.get("warnings") or [])
+        existing["sizeBytes"] = target.stat().st_size
+        existing["editedAt"] = _now_iso()
+        data["ignored"] = [item for item in data["ignored"] if item != rel]
+        _write_index(base, data)
+        return _public_entry(base, existing)

@@ -1,7 +1,8 @@
-# pdf2score 功能与架构说明
+# 拾谱 · ScoreLoom（pdf2score）功能与架构说明
 
 > PDF 钢琴谱 → OMR → MusicXML（`.mxl` / `.musicxml`）本地自动化工具，产物面向 **Cadence · 落韵 v1.2**。
 > 版本：0.1.0 ｜ 平台：Windows 10/11 64 位 ｜ 运行方式：CLI、本机 Web 界面、无黑框桌面版（`pdf2score.exe`）
+> 界面展示品牌名为 **拾谱 · ScoreLoom**；底层 Python 包名、CLI 命令、可执行文件与数据目录仍保留 `pdf2score` 以保持兼容。
 > 本文档为人类可读的功能与架构总览；给 AI/协作者的精简硬约束见 `AGENTS.md`。
 
 ---
@@ -64,8 +65,8 @@
 | 桌面版 | `dist/pdf2score/pdf2score.exe`：内嵌 uvicorn + pywebview(WebView2) 无黑框窗口，免装 Python |
 
 ### 2.5 界面能力（白色系画廊风，对齐 Cadence）
-- 顶栏：`pdf2score` 标题、Audiveris / homr 引擎状态徽标。
-- 拖拽转换卡：拖入或点击选 PDF、引擎选择、暖琥珀主按钮、实时计时与阶段、后台任务轮询。
+- 顶栏：`拾谱 · ScoreLoom` 标题、浅色 / 深色主题切换按钮、Audiveris / homr 引擎状态徽标。
+- 拖拽转换卡：拖入或点击选 PDF、引擎选择、主操作按钮、实时计时与阶段、后台任务轮询。
 - 最近结果卡：`partCount / staffCount / measureCount / noteCount / validFingerings` 指标、柔和琥珀警告条、下载 `.mxl`、打开输出目录、折叠的日志末尾 40 行。
 - 清单卡：搜索过滤、点击改名、下载 / 定位 / 两段删除。
 - 引擎设置：未检测到 Audiveris 时给出安装引导与路径输入；桌面态可弹原生文件选择框；页脚显示数据目录并可打开。
@@ -460,7 +461,11 @@ enabled = false
 | `src/pdf2score/catalog.py` | 清单 | 线程锁保护；`list_entries`、`register_conversion`、`update_display_title`、`delete_entry`、`resolve_artifact` |
 | `src/pdf2score/web.py` | FastAPI 应用 + `JobManager` | 本机 Host/Origin 安全中间件、队列取消/列表、上传自动清理、`create_app()`、`run_ui()` |
 | `src/pdf2score/desktop.py` | 无控制台桌面入口 | uvicorn + pywebview + 单实例互斥锁 + 日志 2 MB 轮转 + 退出清理子进程树 |
-| `src/pdf2score/static/` | 零构建链前端 | `index.html` + `app.css` + `app.js`（多文件排队、Modal/Toast、无外链） |
+| `src/pdf2score/preprocess.py` | 预处理与 OCR 体检 | `-sheets` 页码解析、纯标准库 PDF 体检、Audiveris `tessdata` 语言包检测 |
+| `src/pdf2score/postprocess.py` | 智能后处理与自动修复 | 双 `<part>` 合并双谱表、清孤立连线、指法 OCR 归正、超音域处理、元信息注入 |
+| `src/pdf2score/score_editor.py` | 结构化编辑与对比 | 小节级诊断、原地编辑/自动备份/还原、`compare_scores()` 差异比对 |
+| `src/pdf2score/ai_assist.py` | 可选 VLM 辅助 | 默认关闭，支持 Gemini / OpenAI 兼容元信息提取与异常小节诊断（密钥脱敏） |
+| `src/pdf2score/static/` | 零构建链前端 | `index.html` + `app.css` + `app.js` + `editor.css` + `editor.js`（含 SVG 校对工作台与试听） |
 | `THIRD_PARTY_NOTICES.md` | 第三方许可声明 | 外部 Audiveris 边界与运行期依赖清单 |
 | `src/pdf2score/paths.py` | 目录解析/暂存/原子写/日志尾部 | 开发态、冻结态、环境变量三模式 |
 | `src/pdf2score/config.py` | 配置与探测 | `load_config`、`load_settings`、`save_settings`、`resolve_audiveris_executable` |

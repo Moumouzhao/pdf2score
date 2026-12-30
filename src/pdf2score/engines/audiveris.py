@@ -30,6 +30,7 @@ from .base import EngineError, OmrEngine
 
 _VERSION_RE = re.compile(r"Version:\s*([^\s]+)")
 _JAVA_RE = re.compile(r"Java VM:\s*(.+)")
+_SHEET_TOKEN_RE = re.compile(r"^\d+(?:-\d+)?$")
 _SHEETS_RE = re.compile(r"\b(\d+)\s+sheets?\s+in\b", re.IGNORECASE)
 _STEP_RE = re.compile(r"\[[^\]#]*#(\d+)\]\s+StepMonitoring\s+\d+\s+\|\s+([A-Z_]+)")
 _STEP_PHASES = {
@@ -247,6 +248,19 @@ class AudiverisEngine(OmrEngine):
             )
             for item in self.args_template
         ]
+        if options.sheets:
+            clean_sheets = [
+                str(tok).strip()
+                for tok in options.sheets
+                if str(tok).strip() and _SHEET_TOKEN_RE.fullmatch(str(tok).strip())
+            ]
+            if clean_sheets:
+                sheet_flags = ["-sheets", *clean_sheets]
+                if "-transcribe" in args:
+                    idx = args.index("-transcribe")
+                    args[idx:idx] = sheet_flags
+                else:
+                    args.extend(sheet_flags)
         cmd = [str(exe), *args]
         header = f"$ {exe} {' '.join(args)}\n\n"
         started = time.monotonic()

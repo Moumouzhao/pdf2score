@@ -1,28 +1,57 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="amber">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pdf2score · 本地 PDF → MusicXML</title>
+<title>拾谱 · ScoreLoom</title>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/editor.css">
 </head>
 <body>
+<div class="atmo-backdrop" aria-hidden="true"></div>
+
 <header class="top">
-  <div>
-    <h1>pdf2score</h1>
-    <p class="sub">本地 PDF → MusicXML · 对接 Cadence 落韵</p>
+  <div class="brand">
+    <div class="brand-crest" aria-hidden="true">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 26V15C6 8.8 10.6 5 16 5s10 3.8 10 10v11"/>
+        <path d="M10 26V15.5c0-4 2.7-6.8 6-6.8s6 2.8 6 6.8V26"/>
+        <path d="M13 18.5h6M13 21.8h6"/>
+        <circle cx="16" cy="12.5" r="1.4" fill="currentColor" stroke="none"/>
+      </svg>
+    </div>
+    <div>
+      <h1>拾谱 <span class="brand-en">ScoreLoom</span></h1>
+    </div>
   </div>
-  <div class="badges" id="engineBadges"></div>
+  <div class="top-right">
+    <button id="themeToggleBtn" class="theme-btn" type="button" title="切换浅色 / 深色">
+      <span class="theme-lamp" aria-hidden="true"></span>
+      <span id="themeToggleText">深色</span>
+    </button>
+    <div class="badges" id="engineBadges"></div>
+  </div>
 </header>
 
 <main>
   <section class="card" id="convertCard">
+    <svg class="card-ornament" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true">
+      <path d="M4 6c16 0 38 14 38 38"/>
+      <path d="M16 6c10 2 24 14 26 26"/>
+      <circle cx="38" cy="10" r="1.6"/>
+    </svg>
     <div class="card-head">
-      <h2>拖拽转换</h2>
-      <span class="hint">仅本机处理 · 单文件 ≤ 50 MB</span>
+      <h2>PDF 转谱</h2>
+      <span class="hint">纯本机回环处理 · 单文件 ≤ 50 MB</span>
     </div>
     <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="选择或拖入 PDF 乐谱">
       <input type="file" id="fileInput" accept=".pdf,application/pdf" multiple hidden>
+      <svg class="dz-icon" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M15 8h18l10 10v30H15z"/>
+        <path d="M33 8v10h10"/>
+        <path d="M21 28h16M21 34h16M21 40h11"/>
+        <path d="M27 22c2-3.5 6-3.5 8 0"/>
+      </svg>
       <div class="dz-title" id="dzTitle">把 PDF 乐谱拖到这里，或点击选择文件</div>
       <div class="dz-meta" id="dzMeta">支持多文件批量排队 · 中文与空格文件名 · 清晰印刷钢琴谱效果最佳</div>
     </div>
@@ -33,7 +62,7 @@
         <select id="engineSelect"></select>
       </label>
       <label class="field">
-        <span>同名文件</span>
+        <span>同名文件策略</span>
         <select id="conflictSelect">
           <option value="overwrite">覆盖同名文件</option>
           <option value="rename">自动编号保留旧文件</option>
@@ -41,6 +70,21 @@
       </label>
       <button id="startBtn" class="btn primary" type="button" disabled>开始转换</button>
     </div>
+    <div class="opt-row">
+      <label class="opt-check">
+        <input type="checkbox" id="autoFixCheck" checked>
+        <span>转换后自动修复（合并双谱表 / 清理连线与异常指法）</span>
+      </label>
+      <label class="opt-inline">
+        <span>页码</span>
+        <input id="sheetsInput" class="mono" type="text" placeholder="全部，如 1-3,5" autocomplete="off">
+      </label>
+      <label class="opt-inline">
+        <span>默认速度</span>
+        <input id="defaultTempoInput" class="mono" type="number" min="20" max="320" placeholder="BPM" autocomplete="off">
+      </label>
+    </div>
+    <div id="ocrNote" class="note amber hidden"></div>
     <div id="engineNote" class="note hidden"></div>
     <div id="audiverisBox" class="note amber hidden">
       <div id="audiverisMsg"></div>
@@ -72,6 +116,7 @@
     <div id="warningsBox" class="hidden"></div>
     <div class="actions">
       <a id="downloadBtn" class="btn primary" href="#" download>下载 .mxl</a>
+      <button id="proofreadResultBtn" class="btn proofread hidden" type="button">校对修正</button>
       <button id="revealDirBtn" class="btn" type="button">打开输出目录</button>
     </div>
     <details class="log">
@@ -91,8 +136,8 @@
     <div class="table-wrap">
       <table>
         <colgroup>
-          <col style="width:18%"><col style="width:18%"><col style="width:18%">
-          <col style="width:15%"><col style="width:15%"><col style="width:16%">
+          <col style="width:18%"><col style="width:17%"><col style="width:17%">
+          <col style="width:14%"><col style="width:14%"><col style="width:20%">
         </colgroup>
         <thead>
           <tr>
@@ -115,6 +160,7 @@
   <div class="foot-row">
     <span>数据目录：<span class="mono" id="dataDirText">—</span></span>
     <span class="foot-links">
+      <button class="btn link" id="aiSettingsBtn" type="button">AI 辅助设置</button>
       <button class="btn link" id="cleanupWorkBtn" type="button">清理临时缓存</button>
       <button class="btn link" id="revealDataBtn" type="button">打开数据目录</button>
       <button class="btn link" id="toggleAudiverisBtn" type="button">设置 Audiveris 路径</button>
@@ -138,8 +184,96 @@
     </div>
   </div>
 </div>
+
+<div id="aiSettingsBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div class="modal">
+    <h3>AI 辅助设置（可选）</h3>
+    <p>默认关闭，不影响纯本机转换与校对。配置后可在校对工作台使用元信息提取与异常小节诊断（仅发送元信息/异常小节及可选原 PDF）。</p>
+    <div class="ai-form">
+      <label class="opt-check"><input type="checkbox" id="aiEnabled"><span>启用 AI 辅助</span></label>
+      <label class="field"><span>接口类型</span>
+        <select id="aiProvider">
+          <option value="gemini">Google Gemini</option>
+          <option value="openai_compat">OpenAI 兼容接口</option>
+        </select>
+      </label>
+      <label class="field"><span>模型名称</span><input id="aiModel" type="text" placeholder="如 gemini-2.5-flash 或 gpt-4o-mini"></label>
+      <label class="field"><span>自定义 Base URL（可选）</span><input id="aiBaseUrl" type="text" placeholder="留空使用官方默认地址"></label>
+      <label class="field"><span>API Key（<span id="aiKeyStatus">未设置</span>）</span><input id="aiApiKey" type="password" placeholder="留空保留已有 Key" autocomplete="off"></label>
+    </div>
+    <div class="modal-actions">
+      <button id="aiClearKeyBtn" class="btn small danger" type="button">清除 Key</button>
+      <button id="aiCancelBtn" class="btn small" type="button">取消</button>
+      <button id="aiSaveBtn" class="btn small primary" type="button">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<div id="editorOverlay" class="editor-overlay hidden" role="dialog" aria-modal="true" aria-label="乐谱校对工作台">
+  <div class="editor-bar">
+    <button id="edCloseBtn" class="btn small" type="button">← 返回</button>
+    <span id="edTitle" class="editor-title">乐谱校对</span>
+    <span id="edDirtyFlag" class="editor-dirty hidden">● 未保存</span>
+    <div class="editor-meta">
+      <label>速度 <input id="edTempo" class="mono" type="number" min="20" max="320" placeholder="BPM"></label>
+      <label>调号 <select id="edKey"></select></label>
+      <label>拍号 <select id="edTime">
+        <option value="">未设定</option>
+        <option value="4/4">4/4</option><option value="3/4">3/4</option>
+        <option value="2/4">2/4</option><option value="6/8">6/8</option>
+        <option value="3/8">3/8</option><option value="2/2">2/2</option>
+      </select></label>
+    </div>
+    <div class="editor-spacer"></div>
+    <div class="editor-actions">
+      <button id="edPlayBtn" class="btn small" type="button">▶ 试听</button>
+      <select id="edRateSelect" class="btn small" title="试听倍速" style="padding:0 6px">
+        <option value="0.75">0.75x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.25">1.25x</option>
+      </select>
+      <button id="edOnlyIssuesBtn" class="btn small" type="button">仅看异常小节</button>
+      <button id="edAutoFixBtn" class="btn small proofread" type="button">一键自动修复</button>
+      <button id="edCompareBtn" class="btn small" type="button">对比原版</button>
+      <button id="edRestoreBtn" class="btn small" type="button">还原原版</button>
+      <button id="edAiMetaBtn" class="btn small" type="button">AI 元信息</button>
+      <button id="edAiDiagBtn" class="btn small" type="button">AI 诊断</button>
+      <button id="edSaveBtn" class="btn small primary" type="button">保存更改</button>
+    </div>
+  </div>
+  <div class="editor-body">
+    <div class="editor-pdf-pane">
+      <div class="editor-pane-head">
+        <span>原谱 PDF 对照</span>
+        <button id="edPickLocalPdfBtn" class="btn small" type="button">加载本地 PDF…</button>
+        <input id="edLocalPdfInput" type="file" accept=".pdf,application/pdf" hidden>
+      </div>
+      <iframe id="edPdfFrame" class="editor-pdf-frame hidden" title="原谱 PDF"></iframe>
+      <div id="edPdfEmpty" class="editor-pdf-empty">
+        <div>当前产物没有自动留存的原 PDF（例如历史旧文件）。</div>
+        <div class="muted">可点击右上角「加载本地 PDF…」纯前端对照显示（不上传）。</div>
+      </div>
+    </div>
+    <div class="editor-score-pane">
+      <div id="edSummaryStrip" class="editor-summary-strip"></div>
+      <div id="edAssistBox" class="editor-panel-box amber hidden"></div>
+      <div id="edMeasures" class="editor-measures"></div>
+      <div id="edInspector" class="editor-inspector"></div>
+      <div class="editor-shortcuts" aria-hidden="true">
+        <span>↑↓ 半音（Shift 八度）</span>
+        <span>1–5 指法 · 0 清除</span>
+        <span>Space 试听</span>
+        <span>Del 删噪点</span>
+        <span>Ctrl+S 保存</span>
+        <span>Esc 取消/返回</span>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
 <script src="/static/app.js" defer></script>
+<script src="/static/editor.js" defer></script>
 </body>
 </html>

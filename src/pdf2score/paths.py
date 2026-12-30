@@ -82,6 +82,30 @@ def config_dir() -> Path:
     return data_dir() / "config"
 
 
+def sources_dir() -> Path:
+    return data_dir() / "sources"
+
+
+def backups_dir() -> Path:
+    return data_dir() / "backups"
+
+
+def artifact_key(rel_path: str) -> str:
+    """Return a stable ASCII hash key for a relative output artifact path."""
+    normalized = str(rel_path).replace("\\", "/").strip()
+    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def source_pdf_path(root: Path | str, rel_path: str) -> Path:
+    """Return the stored source PDF path associated with an output artifact."""
+    return Path(root) / "sources" / f"{artifact_key(rel_path)}.pdf"
+
+
+def backup_mxl_path(root: Path | str, rel_path: str) -> Path:
+    """Return the pre-edit backup artifact path for an output artifact."""
+    return Path(root) / "backups" / f"{artifact_key(rel_path)}.orig.mxl"
+
+
 def settings_path() -> Path:
     return config_dir() / "settings.json"
 
@@ -95,9 +119,9 @@ def desktop_log() -> Path:
 
 
 def ensure_data_dirs() -> Path:
-    """Create output/, work/, logs/, config/ under the active data dir."""
+    """Create output/, work/, logs/, config/, sources/, backups/ under data dir."""
     base = data_dir()
-    for sub in ("output", "work", "logs", "config"):
+    for sub in ("output", "work", "logs", "config", "sources", "backups"):
         ensure_dir(base / sub)
     return base
 

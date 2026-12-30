@@ -14,6 +14,8 @@ from .engines.base import EngineError
 from .engines.registry import build_engine, list_engine_names, probe_all_engines
 from .paths import read_text, tail_lines
 from .pipeline import convert_pdf
+from .postprocess import PostprocessOptions
+from .preprocess import parse_sheet_selection
 from .verify import VerifyError, verify_file
 
 
@@ -46,6 +48,16 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     try:
         if args.timeout is not None and args.timeout <= 0:
             raise ValueError("--timeout must be a positive integer")
+        sheets = parse_sheet_selection(getattr(args, "sheets", ""))
+        auto_fix = bool(getattr(args, "auto_fix", False))
+        default_tempo = getattr(args, "default_tempo", None)
+        if default_tempo is not None and not (20 <= default_tempo <= 320):
+            raise ValueError("--default-tempo must be between 20 and 320")
+        pp_opts = (
+            PostprocessOptions(default_tempo=default_tempo)
+            if (auto_fix or default_tempo is not None)
+            else None
+        )
         engine = build_engine(engine_name, config, data_dir=paths.data_dir())
         result = convert_pdf(
             args.pdf,
@@ -55,6 +67,9 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             root=None,
             timeout_seconds=args.timeout or config.timeout_seconds,
             conflict=args.conflict,
+            sheets=sheets,
+            auto_fix=auto_fix,
+            postprocess_options=pp_opts,
         )
     except EngineError as exc:
         _print_log_tail(log_path, config.log_tail_lines)
@@ -155,6 +170,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="output filename conflict policy (default: overwrite)",
     )
     convert.add_argument("--timeout", type=int, default=None, help="engine timeout in seconds")
+    convert.add_argument("--sheets", default="", help="sheet selection for Audiveris, e.g. '1-3' or '1, 4-5'")
+    convert.add_argument("--auto-fix", action="store_true", help="merge 2-part piano staves and fix ties/fingerings")
+    convert.add_argument("--default-tempo", type=int, default=None, help="fallback BPM when missing <sound tempo>")
     convert.set_defaults(func=_cmd_convert)
 
     verify = sub.add_parser("verify", help="emit JSON QC summary for a MusicXML/.mxl file")

@@ -58,7 +58,8 @@ class WebTests(unittest.TestCase):
             with TestClient(app) as client:
                 page = client.get("/")
                 self.assertEqual(page.status_code, 200)
-                self.assertIn("pdf2score", page.text)
+                self.assertIn("拾谱", page.text)
+                self.assertIn("ScoreLoom", page.text)
                 self.assertIn("曲名 ↔ 产物对照清单", page.text)
 
                 engines = client.get("/api/engines").json()

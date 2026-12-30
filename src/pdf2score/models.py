@@ -27,6 +27,7 @@ class EngineOptions:
     timeout_seconds: int = 600
     cancel_event: threading.Event | None = None
     on_progress: Callable[[str], None] | None = None
+    sheets: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -51,3 +52,4 @@ class ConversionResult:
     summary: dict[str, Any]
     log_path: Path
     work_dir: Path
+    postprocess_report: dict[str, Any] | None = None

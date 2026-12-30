@@ -17,3 +17,6 @@ samples/*
 !samples/.gitkeep
 .workbuddy/
 config/settings.json
+sources/
+backups/
+素材/

@@ -26,6 +26,11 @@ from .paths import (
     stage_input_pdf,
     write_text_atomic,
 )
+from .postprocess import (
+    PostprocessOptions,
+    postprocess_element,
+    serialize_partwise_bytes,
+)
 from .verify import verify_element
 
 REPO_ROOT = paths.REPO_ROOT
@@ -112,6 +117,10 @@ def convert_pdf(
     on_progress: Callable[[str], None] | None = None,
     conflict: str = "overwrite",
     keep_work_jobs: int = 10,
+    sheets: tuple[str, ...] = (),
+    auto_fix: bool = False,
+    postprocess_options: PostprocessOptions | None = None,
+    save_source_pdf: bool = False,
 ) -> ConversionResult:
     """Run one conversion job and return output paths plus QC summary."""
     if output_format not in OUTPUT_FORMATS:
@@ -154,6 +163,7 @@ def convert_pdf(
                 timeout_seconds=timeout_seconds,
                 cancel_event=cancel_event,
                 on_progress=on_progress,
+                sheets=tuple(sheets),
             ),
         )
     except EngineError as exc:
@@ -197,10 +207,16 @@ def convert_pdf(
             ["status=CANCELLED", f"{exc.code}: {exc.message}"],
         )
         raise exc
+    postprocess_report: dict[str, Any] | None = None
     try:
         _emit_progress(on_progress, "正在规范化与校验 MusicXML…")
         raw_bytes = read_musicxml_bytes(engine_result.raw_xml)
         normalized, root_el = normalize_musicxml(raw_bytes)
+        if auto_fix or postprocess_options is not None:
+            _emit_progress(on_progress, "正在自动修复结构与指法…")
+            pp_opts = postprocess_options or PostprocessOptions()
+            postprocess_report = postprocess_element(root_el, pp_opts)
+            normalized = serialize_partwise_bytes(root_el)
         final_dir = work_dir / "final"
         ensure_dir(final_dir)
         job_mxl = final_dir / "score.mxl"
@@ -259,8 +275,16 @@ def convert_pdf(
                 engine_version=engine_result.version,
                 elapsed_seconds=engine_result.duration_seconds,
                 summary=summary,
+                postprocess_report=postprocess_report,
             )
             catalog_note = "catalog=OK:" + record["outputFile"]
+            if save_source_pdf and not record.get("external"):
+                try:
+                    copy_to_target(
+                        staged, paths.source_pdf_path(root_path, record["outputFile"])
+                    )
+                except OSError:
+                    pass
         except Exception as exc:  # catalog must never break a finished conversion
             catalog_note = f"catalog=ERROR:{type(exc).__name__}: {exc}"
 
@@ -271,8 +295,10 @@ def convert_pdf(
         f"duration_seconds={engine_result.duration_seconds:.2f}",
         "outputs=" + "; ".join(str(path) for path in outputs),
         catalog_note,
-        "verify=" + json.dumps(summary, ensure_ascii=False),
     ]
+    if postprocess_report is not None:
+        footer.append("postprocess=" + json.dumps(postprocess_report, ensure_ascii=False))
+    footer.append("verify=" + json.dumps(summary, ensure_ascii=False))
     _write_run_log(
         log_path,
         header + f"\nengine_version={engine_result.version or 'unknown'}",
@@ -283,7 +309,7 @@ def convert_pdf(
         try:
             prune_work_dirs(
                 root_path / "work",
-                keep=keep_work_jobs,
+                keep=max(0, keep_work_jobs - 1),
                 exclude={job_id},
             )
         except OSError:
@@ -297,4 +323,5 @@ def convert_pdf(
         summary=summary,
         log_path=log_path,
         work_dir=work_dir,
+        postprocess_report=postprocess_report,
     )

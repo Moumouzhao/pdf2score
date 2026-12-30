@@ -536,11 +536,18 @@
     startBtn.disabled = true;
 
     const failed = [];
+    const sheets = ($("sheetsInput") ? $("sheetsInput").value.trim() : "");
+    const autoFix = !!($("autoFixCheck") && $("autoFixCheck").checked);
+    const defaultTempo = ($("defaultTempoInput") ? $("defaultTempoInput").value.trim() : "");
     for (const file of batch) {
       const form = new FormData();
       form.append("file", file, file.name);
       form.append("engine", engine);
       form.append("conflict", conflict);
+      if (sheets) form.append("sheets", sheets);
+      form.append("autoFix", autoFix ? "true" : "false");
+      form.append("mergeParts", "true");
+      if (defaultTempo) form.append("defaultTempo", defaultTempo);
       try {
         const resp = await fetch("/api/convert", { method: "POST", body: form });
         if (!resp.ok) failed.push(file.name + "：" + await readError(resp));
@@ -614,6 +621,16 @@
     } else {
       dl.classList.add("hidden");
     }
+    const prBtn = $("proofreadResultBtn");
+    if (prBtn) {
+      const mainFile = main.file || job.outputFile || "";
+      if (mainFile) {
+        prBtn.classList.remove("hidden");
+        prBtn.onclick = () => { if (window.pdf2scoreOpenEditor) window.pdf2scoreOpenEditor(mainFile); };
+      } else {
+        prBtn.classList.add("hidden");
+      }
+    }
     $("logTail").textContent = (job.logTail && job.logTail.length) ? job.logTail.join("\n") : "(暂无日志)";
     $("downloadBtn").onclick = () => {};
     $("revealDirBtn").onclick = () => revealTarget(null);
@@ -679,6 +696,7 @@
       const file = esc(item.outputFile);
       let actions = "";
       if (item.exists) {
+        actions += '<button class="btn small" type="button" data-action="edit" data-file="' + esc(item.outputFile) + '">校对</button>';
         actions += '<a class="btn small" href="' + esc(item.downloadUrl) + '" download="' + esc(item.outputFile.split("/").pop()) + '">下载</a>';
         actions += '<button class="btn small" type="button" data-action="reveal" data-file="' + esc(item.outputFile) + '">定位</button>';
       } else {
@@ -704,6 +722,10 @@
     const item = state.history.find((x) => x.outputFile === file);
     if (!item) return;
 
+    if (action === "edit") {
+      if (window.pdf2scoreOpenEditor) window.pdf2scoreOpenEditor(file);
+      return;
+    }
     if (action === "rename") {
       const result = await openRenameModal(item.displayTitle || "");
       if (!result || !result.confirmed) return;
@@ -774,16 +796,101 @@
     if (ev.key === "Escape" && modalResolver) closeModal({ confirmed: false });
   });
 
+  async function loadOcrDiagnostics() {
+    const note = $("ocrNote");
+    if (!note) return;
+    try {
+      const resp = await fetch("/api/diagnostics/env");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const ocr = data.ocr || {};
+      if (ocr.status === "missing_eng") {
+        note.innerHTML = "<strong>OCR 提示</strong>：" + esc(ocr.message || "") +
+          ' <span class="mono">' + esc(ocr.tessdataDir || "") + "</span> " +
+          '<button class="btn small" type="button" id="openTessdataBtn" style="margin-left:6px">打开 tessdata 目录</button>';
+        note.classList.remove("hidden");
+        const btn = $("openTessdataBtn");
+        if (btn) btn.onclick = async () => {
+          const r = await fetch("/api/diagnostics/reveal-tessdata", { method: "POST" });
+          if (!r.ok) showToast("无法打开目录：" + await readError(r), "err");
+        };
+      } else {
+        note.classList.add("hidden");
+      }
+    } catch (e) { /* optional */ }
+  }
+
+  function openAiSettings() {
+    const ai = (state.settings && state.settings.aiAssist) || {};
+    $("aiEnabled").checked = !!ai.enabled;
+    $("aiProvider").value = ai.provider || "gemini";
+    $("aiModel").value = ai.model || "";
+    $("aiBaseUrl").value = ai.baseUrl || "";
+    $("aiApiKey").value = "";
+    $("aiKeyStatus").textContent = ai.hasApiKey ? ("已设置 " + (ai.apiKeyMask || "")) : "未设置";
+    $("aiSettingsBackdrop").classList.remove("hidden");
+  }
+
+  async function saveAiSettings(clearKey) {
+    const body = {
+      enabled: $("aiEnabled").checked,
+      provider: $("aiProvider").value,
+      model: $("aiModel").value.trim(),
+      baseUrl: $("aiBaseUrl").value.trim(),
+      clearApiKey: !!clearKey
+    };
+    const keyVal = $("aiApiKey").value.trim();
+    if (keyVal && !clearKey) body.apiKey = keyVal;
+    const resp = await fetch("/api/settings/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok) { showToast("保存失败：" + await readError(resp), "err"); return; }
+    const data = await resp.json();
+    if (!state.settings) state.settings = {};
+    state.settings.aiAssist = data.aiAssist;
+    $("aiSettingsBackdrop").classList.add("hidden");
+    showToast(clearKey ? "已清除 API Key。" : "AI 辅助设置已保存。", "ok");
+  }
+
+  window.pdf2scoreToast = showToast;
+  window.pdf2scoreRefreshHistory = loadHistory;
+
+  function applyTheme(theme) {
+    const next = theme === "sanctuary" ? "sanctuary" : "amber";
+    document.documentElement.setAttribute("data-theme", next);
+    const label = $("themeToggleText");
+    if (label) label.textContent = next === "sanctuary" ? "浅色" : "深色";
+    try { localStorage.setItem("pdf2score_theme", next); } catch (e) { /* ignore */ }
+  }
+  const initialTheme = (() => {
+    try { return localStorage.getItem("pdf2score_theme") || "amber"; } catch (e) { return "amber"; }
+  })();
+  applyTheme(initialTheme);
+  const themeBtn = $("themeToggleBtn");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "amber";
+      applyTheme(cur === "sanctuary" ? "amber" : "sanctuary");
+    });
+  }
+
   $("saveAudiverisBtn").addEventListener("click", saveAudiverisPath);
   $("pickAudiverisBtn").addEventListener("click", pickAudiverisPath);
   $("revealDataBtn").addEventListener("click", revealDataDir);
   $("cleanupWorkBtn").addEventListener("click", cleanupWorkCache);
+  $("aiSettingsBtn").addEventListener("click", openAiSettings);
+  $("aiCancelBtn").addEventListener("click", () => $("aiSettingsBackdrop").classList.add("hidden"));
+  $("aiSaveBtn").addEventListener("click", () => saveAiSettings(false));
+  $("aiClearKeyBtn").addEventListener("click", () => saveAiSettings(true));
   $("toggleAudiverisBtn").addEventListener("click", () => {
     state.forceShowAudiveris = !state.forceShowAudiveris;
     updateAudiverisUI();
   });
   loadSettings();
   loadEngines();
+  loadOcrDiagnostics();
   loadHistory();
   loadJobs(true);
 })();
