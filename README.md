@@ -1,13 +1,9 @@
 # 拾谱 · ScoreLoom（pdf2score）
-
-本地 PDF 印刷钢琴谱 → **Audiveris** → MusicXML（`.mxl` / `.musicxml`）转换与质检工具，产物面向 **Cadence · 落韵 v1.2**。
-
 > 当前版本：`0.1.0` ｜ 平台：Windows 10 / 11（64 位）
 
 ---
 
-## 快速下载（Windows 64 位免装 Python 版）
-
+## 下载（Windows 64 位）
 - **Releases 页面**：https://github.com/Moumouzhao/pdf2score/releases/latest
 - **直链下载**：[pdf2score-0.1.0-win64.zip](https://github.com/Moumouzhao/pdf2score/releases/download/v0.1.0/pdf2score-0.1.0-win64.zip)（约 16.96 MB）
 
