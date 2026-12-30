@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdf2score"
+version = "0.1.0"
+description = "PDF sheet music to MusicXML (.mxl/.musicxml) for Cadence v1.2"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+desktop = ["pywebview>=6.2", "pyinstaller>=6.0"]
+dev = ["httpx>=0.27"]
+
+[project.scripts]
+pdf2score = "pdf2score.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pdf2score = ["static/*.html"]

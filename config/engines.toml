@@ -1,0 +1,19 @@
+[general]
+default_engine = "audiveris"
+timeout_seconds = 600
+log_tail_lines = 40
+
+[engines.audiveris]
+# Audiveris 5.11.0 (bundled runtime), verified 2026-12-17.
+executable = "C:\\Program Files\\Audiveris\\Audiveris.exe"
+# Verified against `Audiveris.exe -help` output for 5.11.0:
+#   -batch, -export, -output <dir>, -force, -transcribe
+# Note: -force triggers a NullPointerException in SheetStub.reachStep on a
+# freshly created book in 5.11.0; each job already uses a clean work dir, so
+# -force is intentionally omitted.
+# Placeholders are substituted by engines/audiveris.py.
+args = ["-batch", "-export", "-output", "{output_dir}", "-transcribe", "{input_pdf}"]
+
+[engines.homr]
+# Step 2: interface stub only; not installed and not enabled.
+enabled = false
