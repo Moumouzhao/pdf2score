@@ -13,7 +13,8 @@
     history: [],
     lastResult: null,
     settings: null,
-    forceShowAudiveris: false
+    forceShowAudiveris: false,
+    forceShowHomr: false
   };
 
   const $ = (id) => document.getElementById(id);
@@ -85,8 +86,9 @@
       select.value = state.engines.some((e) => e.name === "audiveris") ? "audiveris" : (state.engines[0] ? state.engines[0].name : "audiveris");
     }
     updateEngineNote();
-    select.onchange = updateEngineNote;
+    select.onchange = () => { updateEngineNote(); updateHomrUI(); renderSelectedFiles(); };
     updateAudiverisUI();
+    updateHomrUI();
   }
 
   function renderSettings() {
@@ -96,8 +98,12 @@
       if ($("audiverisPath") && document.activeElement !== $("audiverisPath")) {
         $("audiverisPath").value = s.audiverisPath || s.audiverisSaved || "";
       }
+      if ($("homrPath") && document.activeElement !== $("homrPath")) {
+        $("homrPath").value = s.homrPath || s.homrSaved || "";
+      }
     }
     updateAudiverisUI();
+    updateHomrUI();
   }
 
   async function loadEngines() {
@@ -122,6 +128,95 @@
   function audiverisReady() {
     const eng = state.engines.find((e) => e.name === "audiveris");
     return !!(eng && eng.installed && eng.available);
+  }
+
+  function homrReady() {
+    const eng = state.engines.find((e) => e.name === "homr");
+    return !!(eng && eng.installed && eng.available);
+  }
+
+  function updateHomrUI() {
+    const box = $("homrBox");
+    const msg = $("homrMsg");
+    if (!box || !msg) return;
+    const ready = homrReady();
+    const selected = ($("engineSelect") && $("engineSelect").value === "homr");
+    if (!ready && (selected || state.forceShowHomr)) {
+      box.classList.remove("hidden");
+      box.classList.add("amber");
+      msg.innerHTML = "<strong>未检测到 homr</strong>：请先在独立环境中安装（例如 <span class=\"mono\">uv tool install \"homr[cpu]\"</span> 或 <span class=\"mono\">pip install \"homr[cpu]\"</span>），再在下方指定 <span class=\"mono\">homr.exe</span> 路径；首次运行会自动下载约 150 MB ONNX 模型权重。";
+    } else if (state.forceShowHomr) {
+      box.classList.remove("hidden");
+      box.classList.remove("amber");
+      const s = state.settings || {};
+      msg.innerHTML = "当前已检测到 homr：<span class=\"mono\">" + esc(s.homrPath || "") + "</span>（来源：" + esc(s.homrSource || "auto") + "）。如需更换可修改下方路径。";
+    } else {
+      box.classList.add("hidden");
+      box.classList.remove("amber");
+    }
+  }
+
+  async function saveHomrPath() {
+    const input = $("homrPath");
+    const fb = $("homrFeedback");
+    const path = (input.value || "").trim();
+    fb.textContent = "";
+    fb.className = "path-feedback";
+    if (!path) { fb.textContent = "请输入 homr.exe 的完整路径。"; fb.classList.add("err"); return; }
+    const btn = $("saveHomrBtn");
+    btn.disabled = true;
+    try {
+      const resp = await fetch("/api/settings/homr", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path })
+      });
+      if (!resp.ok) {
+        fb.textContent = await readError(resp);
+        fb.classList.add("err");
+        return;
+      }
+      const data = await resp.json();
+      state.settings = data.settings || state.settings;
+      if (Array.isArray(data.engines)) state.engines = data.engines;
+      state.forceShowHomr = true;
+      renderEngines();
+      renderSettings();
+      if (homrReady()) {
+        fb.textContent = "已保存，homr 检测通过。";
+        fb.classList.add("ok");
+      } else {
+        const eng = state.engines.find((e) => e.name === "homr");
+        const reason = (eng && eng.message) ? eng.message : "无法探测";
+        fb.textContent = "路径已保存，但 homr 检测未通过：" + reason;
+        fb.classList.add("err");
+      }
+    } catch (e) {
+      fb.textContent = "无法连接本地服务。";
+      fb.classList.add("err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function pickHomrPath() {
+    const input = $("homrPath");
+    const api = (window.pywebview && window.pywebview.api) ? window.pywebview.api : null;
+    if (api && typeof api.choose_homr === "function") {
+      try {
+        const picked = await api.choose_homr();
+        if (picked) {
+          input.value = picked;
+          await saveHomrPath();
+        }
+        return;
+      } catch (e) { /* fall through to manual input */ }
+    }
+    input.focus();
+    input.select();
+    const fb = $("homrFeedback");
+    fb.textContent = "浏览器模式下请直接粘贴 homr.exe 的完整路径，然后点击「保存并检测」。";
+    fb.className = "path-feedback";
   }
 
   function updateAudiverisUI() {
@@ -290,12 +385,31 @@
   function updateEngineNote() {
     const note = $("engineNote");
     const name = $("engineSelect").value;
-    if (name === "homr") {
-      note.textContent = "homr 未安装：当前仅支持清晰印刷谱（Audiveris）。扫描谱备选引擎将在后续阶段单独启用。";
+    const isHomr = name === "homr";
+    const fi = $("fileInput");
+    if (fi) {
+      fi.setAttribute(
+        "accept",
+        isHomr
+          ? ".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+          : ".pdf,application/pdf"
+      );
+    }
+    const sheetsEl = $("sheetsInput");
+    if (sheetsEl) {
+      sheetsEl.disabled = isHomr;
+      sheetsEl.placeholder = isHomr ? "homr 暂不支持" : "全部，如 1-3,5";
+      if (isHomr) sheetsEl.value = "";
+    }
+    if (isHomr) {
+      note.textContent = homrReady()
+        ? "homr 已就绪：适合扫描/拍照谱，支持 PDF 与 PNG / JPG / JPEG 图片；首次识别会自动下载 ONNX 模型权重（CPU 推理，每页约数十秒）。"
+        : "homr 尚未安装：可点击下方「设置 homr 路径」查看安装方式。";
       note.classList.remove("hidden");
     } else {
       note.classList.add("hidden");
     }
+    updateHomrUI();
   }
 
   // ---- upload ----------------------------------------------------------
@@ -305,10 +419,15 @@
 
   function renderSelectedFiles() {
     const list = $("selectedList");
+    const isHomr = ($("engineSelect") && $("engineSelect").value === "homr");
     if (!state.files.length) {
       dropzone.classList.remove("has-file");
-      $("dzTitle").textContent = "把 PDF 乐谱拖到这里，或点击选择文件";
-      $("dzMeta").textContent = "支持多文件批量排队 · 中文与空格文件名 · 清晰印刷钢琴谱效果最佳";
+      $("dzTitle").textContent = isHomr
+        ? "把 PDF 或图片乐谱拖到这里，或点击选择文件"
+        : "把 PDF 乐谱拖到这里，或点击选择文件";
+      $("dzMeta").textContent = isHomr
+        ? "支持 .pdf / .png / .jpg / .jpeg · 中文与空格文件名 · 适合扫描与拍照钢琴谱"
+        : "支持多文件批量排队 · 中文与空格文件名 · 清晰印刷钢琴谱效果最佳";
       list.classList.add("hidden");
       list.innerHTML = "";
       startBtn.disabled = true;
@@ -316,7 +435,7 @@
       return;
     }
     dropzone.classList.add("has-file");
-    $("dzTitle").textContent = "已选择 " + state.files.length + " 个 PDF 文件";
+    $("dzTitle").textContent = "已选择 " + state.files.length + " 个文件";
     $("dzMeta").textContent = "点击或拖入可继续添加文件 · 将按顺序串行转换";
     list.classList.remove("hidden");
     list.innerHTML = state.files.map((f, idx) => (
@@ -333,10 +452,17 @@
   function addFiles(fileList) {
     const incoming = Array.from(fileList || []);
     if (!incoming.length) return;
+    const isHomr = ($("engineSelect") && $("engineSelect").value === "homr");
     const errors = [];
     incoming.forEach((file) => {
-      if (!/\.pdf$/i.test(file.name)) {
-        errors.push(file.name + "：仅支持 .pdf 文件");
+      const isPdf = /\.pdf$/i.test(file.name);
+      const isImg = /\.(png|jpe?g)$/i.test(file.name);
+      if (!isPdf && !(isHomr && isImg)) {
+        errors.push(
+          isImg
+            ? (file.name + "：图片谱请先将识别引擎切换为 homr")
+            : (file.name + (isHomr ? "：仅支持 .pdf / .png / .jpg / .jpeg 文件" : "：仅支持 .pdf 文件"))
+        );
         return;
       }
       if (file.size > MAX_BYTES) {
@@ -536,7 +662,7 @@
     startBtn.disabled = true;
 
     const failed = [];
-    const sheets = ($("sheetsInput") ? $("sheetsInput").value.trim() : "");
+    const sheets = (engine !== "homr" && $("sheetsInput") ? $("sheetsInput").value.trim() : "");
     const autoFix = !!($("autoFixCheck") && $("autoFixCheck").checked);
     const defaultTempo = ($("defaultTempoInput") ? $("defaultTempoInput").value.trim() : "");
     for (const file of batch) {
@@ -878,6 +1004,8 @@
 
   $("saveAudiverisBtn").addEventListener("click", saveAudiverisPath);
   $("pickAudiverisBtn").addEventListener("click", pickAudiverisPath);
+  if ($("saveHomrBtn")) $("saveHomrBtn").addEventListener("click", saveHomrPath);
+  if ($("pickHomrBtn")) $("pickHomrBtn").addEventListener("click", pickHomrPath);
   $("revealDataBtn").addEventListener("click", revealDataDir);
   $("cleanupWorkBtn").addEventListener("click", cleanupWorkCache);
   $("aiSettingsBtn").addEventListener("click", openAiSettings);
@@ -888,6 +1016,12 @@
     state.forceShowAudiveris = !state.forceShowAudiveris;
     updateAudiverisUI();
   });
+  if ($("toggleHomrBtn")) {
+    $("toggleHomrBtn").addEventListener("click", () => {
+      state.forceShowHomr = !state.forceShowHomr;
+      updateHomrUI();
+    });
+  }
   loadSettings();
   loadEngines();
   loadOcrDiagnostics();

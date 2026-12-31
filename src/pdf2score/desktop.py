@@ -252,6 +252,29 @@ class DesktopApi:
             return str(result[0]) if result else ""
         return str(result)
 
+    def choose_homr(self) -> str:
+        if self._window is None:
+            return ""
+        try:
+            import webview
+
+            start_dir = Path.home() / ".local" / "bin"
+            if not start_dir.is_dir():
+                start_dir = Path.home()
+            result = self._window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                directory=str(start_dir),
+                file_types=("Executable (*.exe;*.cmd;*.bat)", "All files (*.*)"),
+            )
+        except Exception:
+            _append_log("choose_homr dialog failed: " + traceback.format_exc())
+            return ""
+        if not result:
+            return ""
+        if isinstance(result, (list, tuple)):
+            return str(result[0]) if result else ""
+        return str(result)
+
 
 def _looks_like_webview2_error(exc: BaseException) -> bool:
     text = f"{type(exc).__name__}: {exc}".lower()

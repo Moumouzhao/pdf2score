@@ -3,12 +3,18 @@
 This document summarizes the external tools and runtime libraries used by `pdf2score`.
 All trademarks and copyrights belong to their respective owners.
 
-## External Tool (NOT Bundled)
+## External Tools (NOT Bundled)
 
 - **Audiveris** (5.11.0, AGPL-3.0): Invoked strictly as an external, user-installed
   subprocess (`Audiveris.exe`). Its binaries, source code, and bundled JRE are **not**
   included in the `pdf2score` repository or desktop distribution package.
   Upstream: https://github.com/Audiveris/audiveris
+- **homr** (1.0.0, AGPL-3.0): Optional engine for scanned/photo PDF and PNG/JPG/JPEG
+  sheet music. Invoked strictly as an external, user-installed subprocess (`homr.exe`,
+  e.g. via `uv tool install "homr[cpu]"` or an isolated `.venv-homr`). Its code,
+  `onnxruntime`, `opencv`, and ONNX model checkpoints are **not** included in the
+  `pdf2score` repository or desktop distribution package.
+  Upstream: https://github.com/liebharc/homr
 
 ## Removed Dependencies
 

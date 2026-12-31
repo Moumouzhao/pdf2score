@@ -132,6 +132,9 @@ class CliDataDirTests(unittest.TestCase):
             )
             with mock.patch.dict(
                 os.environ, {paths.DATA_DIR_ENV: str(data)}, clear=False
+            ), mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
             ), mock.patch("builtins.print"):
                 rc = cli._cmd_convert(args)
             self.assertEqual(rc, 3)

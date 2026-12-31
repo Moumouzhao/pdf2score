@@ -341,10 +341,12 @@ def delete_entry(
         _write_index(base, data)
     if file_deleted:
         root_dir = base.resolve().parent
-        for linked in (
-            paths.source_pdf_path(root_dir, rel),
-            paths.backup_mxl_path(root_dir, rel),
-        ):
+        linked_paths = [
+            paths.source_media_path(root_dir, rel, suffix)
+            for suffix in (".pdf", *paths.IMAGE_SUFFIXES)
+        ]
+        linked_paths.append(paths.backup_mxl_path(root_dir, rel))
+        for linked in linked_paths:
             try:
                 if linked.is_file():
                     linked.unlink(missing_ok=True)

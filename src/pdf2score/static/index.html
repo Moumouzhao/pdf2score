@@ -95,6 +95,15 @@
       </div>
       <div id="audiverisFeedback" class="path-feedback"></div>
     </div>
+    <div id="homrBox" class="note hidden">
+      <div id="homrMsg"></div>
+      <div class="path-row">
+        <input id="homrPath" class="mono" type="text" placeholder="例如 .venv-homr\Scripts\homr.exe 或 %USERPROFILE%\.local\bin\homr.exe" autocomplete="off" spellcheck="false">
+        <button id="pickHomrBtn" class="btn small" type="button">选择 homr.exe…</button>
+        <button id="saveHomrBtn" class="btn small primary" type="button">保存并检测</button>
+      </div>
+      <div id="homrFeedback" class="path-feedback"></div>
+    </div>
     <div id="queueWrap" class="queue-wrap hidden">
       <div class="queue-head">
         <span id="queueSummary">转换队列</span>
@@ -164,6 +173,7 @@
       <button class="btn link" id="cleanupWorkBtn" type="button">清理临时缓存</button>
       <button class="btn link" id="revealDataBtn" type="button">打开数据目录</button>
       <button class="btn link" id="toggleAudiverisBtn" type="button">设置 Audiveris 路径</button>
+      <button class="btn link" id="toggleHomrBtn" type="button">设置 homr 路径</button>
     </span>
   </div>
   <div>产物保留在数据目录的 output\ 中，.mxl 文件名沿用原 PDF 名（自动替换 Windows 非法字符）；桌面版如需使用旧产物，把 .mxl 复制到该 output\ 后刷新即可自动识别。</div>
@@ -244,14 +254,15 @@
   <div class="editor-body">
     <div class="editor-pdf-pane">
       <div class="editor-pane-head">
-        <span>原谱 PDF 对照</span>
-        <button id="edPickLocalPdfBtn" class="btn small" type="button">加载本地 PDF…</button>
-        <input id="edLocalPdfInput" type="file" accept=".pdf,application/pdf" hidden>
+        <span>原谱对照</span>
+        <button id="edPickLocalPdfBtn" class="btn small" type="button">加载本地原谱…</button>
+        <input id="edLocalPdfInput" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
       </div>
       <iframe id="edPdfFrame" class="editor-pdf-frame hidden" title="原谱 PDF"></iframe>
+      <div id="edImgWrap" class="editor-img-wrap hidden"><img id="edSourceImg" class="editor-source-img" alt="原谱图片"></div>
       <div id="edPdfEmpty" class="editor-pdf-empty">
-        <div>当前产物没有自动留存的原 PDF（例如历史旧文件）。</div>
-        <div class="muted">可点击右上角「加载本地 PDF…」纯前端对照显示（不上传）。</div>
+        <div>当前产物没有自动留存的原谱文件（例如历史旧文件）。</div>
+        <div class="muted">可点击右上角「加载本地原谱…」纯前端对照显示 PDF / PNG / JPG（不上传）。</div>
       </div>
     </div>
     <div class="editor-score-pane">

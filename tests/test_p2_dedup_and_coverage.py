@@ -39,12 +39,17 @@ class EngineRegistryTests(unittest.TestCase):
         with mock.patch(
             "pdf2score.engines.registry.resolve_audiveris_executable",
             return_value=(None, "missing"),
-        ) as res_mock:
+        ) as res_mock, mock.patch(
+            "pdf2score.engines.registry.resolve_homr_executable",
+            return_value=(None, "missing"),
+        ) as homr_mock:
             statuses = registry.probe_all_engines()
         self.assertEqual(res_mock.call_count, 1)
+        self.assertEqual(homr_mock.call_count, 1)
         by_name = {item["name"]: item for item in statuses}
         self.assertEqual(by_name["audiveris"]["source"], "missing")
         self.assertEqual(by_name["audiveris"]["message"], "Audiveris executable not detected")
+        self.assertEqual(by_name["homr"]["source"], "missing")
         self.assertFalse(by_name["homr"]["available"])
 
 
@@ -111,6 +116,9 @@ class CliCoverageTests(unittest.TestCase):
                 with mock.patch(
                     "pdf2score.engines.registry.resolve_audiveris_executable",
                     return_value=(None, "missing"),
+                ), mock.patch(
+                    "pdf2score.engines.registry.resolve_homr_executable",
+                    return_value=(None, "missing"),
                 ), redirect_stdout(buf):
                     rc = cli.main(["engines"])
                 self.assertEqual(rc, 0)
@@ -130,13 +138,19 @@ class CliCoverageTests(unittest.TestCase):
 
                 # convert: engine error -> 3
                 buf = io.StringIO()
-                with redirect_stdout(buf):
+                with mock.patch(
+                    "pdf2score.engines.registry.resolve_homr_executable",
+                    return_value=(None, "missing"),
+                ), redirect_stdout(buf):
                     rc = cli.main(["convert", str(pdf), "--engine", "homr"])
                 self.assertEqual(rc, 3)
 
                 # convert: bad header -> 1
                 buf = io.StringIO()
-                with redirect_stdout(buf):
+                with mock.patch(
+                    "pdf2score.engines.registry.resolve_homr_executable",
+                    return_value=(None, "missing"),
+                ), redirect_stdout(buf):
                     rc = cli.main(["convert", str(bad_pdf), "--engine", "homr"])
                 self.assertEqual(rc, 1)
 

@@ -149,8 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    convert = sub.add_parser("convert", help="convert one PDF and emit a QC JSON summary")
-    convert.add_argument("pdf", help="input PDF path")
+    convert = sub.add_parser("convert", help="convert one PDF (or PNG/JPG image for homr) and emit a QC JSON summary")
+    convert.add_argument("pdf", help="input PDF path (or .png/.jpg/.jpeg when --engine homr)")
     convert.add_argument("--engine", choices=list(list_engine_names()), default=None)
     convert.add_argument(
         "--out",

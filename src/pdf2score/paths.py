@@ -96,9 +96,33 @@ def artifact_key(rel_path: str) -> str:
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
 
 
+def find_source_media(root: Path | str, rel_path: str) -> tuple[Path | None, str]:
+    """Return ``(path, kind)`` for stored source media (``'pdf'``, ``'image'``, or ``''``)."""
+    base = Path(root) / "sources"
+    key = artifact_key(rel_path)
+    pdf_path = base / f"{key}.pdf"
+    if pdf_path.is_file():
+        return pdf_path, "pdf"
+    for suffix in IMAGE_SUFFIXES:
+        img_path = base / f"{key}{suffix}"
+        if img_path.is_file():
+            return img_path, "image"
+    return None, ""
+
+
+def source_media_path(root: Path | str, rel_path: str, suffix: str) -> Path:
+    """Return the stored source media path associated with an output artifact."""
+    norm = (suffix or ".pdf").lower()
+    if norm == ".jpeg":
+        norm = ".jpg"
+    if norm not in (".pdf", *IMAGE_SUFFIXES):
+        norm = ".pdf"
+    return Path(root) / "sources" / f"{artifact_key(rel_path)}{norm}"
+
+
 def source_pdf_path(root: Path | str, rel_path: str) -> Path:
     """Return the stored source PDF path associated with an output artifact."""
-    return Path(root) / "sources" / f"{artifact_key(rel_path)}.pdf"
+    return source_media_path(root, rel_path, ".pdf")
 
 
 def backup_mxl_path(root: Path | str, rel_path: str) -> Path:
@@ -172,18 +196,50 @@ def natural_stem(stem: str, max_len: int = 100) -> str:
     return text or safe_ascii_stem(stem or "score")
 
 
+IMAGE_SUFFIXES: tuple[str, ...] = (".png", ".jpg", ".jpeg")
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+
+
 def stage_input_pdf(pdf_path: Path | str, job_dir: Path | str) -> Path:
     """Validate and copy a PDF to <job_dir>/input.pdf (ASCII path)."""
-    src = Path(pdf_path).expanduser().resolve()
+    return stage_input_file(pdf_path, job_dir, allow_images=False)
+
+
+def stage_input_file(
+    input_path: Path | str,
+    job_dir: Path | str,
+    *,
+    allow_images: bool = False,
+) -> Path:
+    """Validate and copy a PDF (or PNG/JPG image when enabled) to <job_dir>/input.<ext>."""
+    src = Path(input_path).expanduser().resolve()
     if not src.is_file():
-        raise FileNotFoundError(f"input PDF not found: {src}")
-    if src.suffix.lower() != ".pdf":
+        raise FileNotFoundError(f"input file not found: {src}")
+    suffix = src.suffix.lower()
+    if suffix == ".pdf":
+        with src.open("rb") as handle:
+            head = handle.read(5)
+        if head != b"%PDF-":
+            raise ValueError(f"input file does not start with %PDF-: {src.name}")
+        dest_name = "input.pdf"
+    elif allow_images and suffix == ".png":
+        with src.open("rb") as handle:
+            head = handle.read(8)
+        if head != _PNG_MAGIC:
+            raise ValueError(f"input file is not a valid PNG image: {src.name}")
+        dest_name = "input.png"
+    elif allow_images and suffix in (".jpg", ".jpeg"):
+        with src.open("rb") as handle:
+            head = handle.read(3)
+        if head != _JPEG_MAGIC:
+            raise ValueError(f"input file is not a valid JPEG image: {src.name}")
+        dest_name = "input.jpg"
+    elif allow_images:
+        raise ValueError(f"input must be a .pdf, .png, .jpg, or .jpeg file: {src.name}")
+    else:
         raise ValueError(f"input must be a .pdf file: {src.name}")
-    with src.open("rb") as handle:
-        head = handle.read(5)
-    if head != b"%PDF-":
-        raise ValueError(f"input file does not start with %PDF-: {src.name}")
-    dest = Path(job_dir) / "input.pdf"
+    dest = Path(job_dir) / dest_name
     ensure_dir(dest.parent)
     shutil.copy2(src, dest)
     return dest

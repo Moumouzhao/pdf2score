@@ -23,7 +23,7 @@ from .paths import (
     new_job_id,
     prune_work_dirs,
     read_text,
-    stage_input_pdf,
+    stage_input_file,
     write_text_atomic,
 )
 from .postprocess import (
@@ -144,8 +144,12 @@ def convert_pdf(
     )
 
     try:
-        _emit_progress(on_progress, "正在暂存 PDF 文件…")
-        staged = stage_input_pdf(input_path, work_dir)
+        _emit_progress(on_progress, "正在暂存输入文件…")
+        staged = stage_input_file(
+            input_path,
+            work_dir,
+            allow_images=(engine.name == "homr"),
+        )
     except Exception as exc:
         write_text_atomic(
             log_path,
@@ -281,7 +285,10 @@ def convert_pdf(
             if save_source_pdf and not record.get("external"):
                 try:
                     copy_to_target(
-                        staged, paths.source_pdf_path(root_path, record["outputFile"])
+                        staged,
+                        paths.source_media_path(
+                            root_path, record["outputFile"], staged.suffix.lower()
+                        ),
                     )
                 except OSError:
                     pass

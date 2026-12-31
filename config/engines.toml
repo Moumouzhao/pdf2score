@@ -15,5 +15,9 @@ executable = "C:\\Program Files\\Audiveris\\Audiveris.exe"
 args = ["-batch", "-export", "-output", "{output_dir}", "-transcribe", "{input_pdf}"]
 
 [engines.homr]
-# Step 2: interface stub only; not installed and not enabled.
-enabled = false
+# homr 1.0.0 (external isolated environment, e.g. .venv-homr or uv tool install "homr[cpu]").
+# Verified against `homr.exe --help` on 2026-12-30.
+# Do NOT bundle homr/ONNX/models into dist/pdf2score (AGPL-3.0 boundary).
+enabled = true
+executable = ""
+args = ["{input_file}"]

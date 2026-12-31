@@ -14,6 +14,8 @@ if str(SRC) not in sys.path:
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from unittest import mock  # noqa: E402
+
 from pdf2score import catalog  # noqa: E402
 from pdf2score.pipeline import convert_pdf  # noqa: E402
 from pdf2score.web import create_app  # noqa: E402
@@ -55,7 +57,10 @@ class WebTests(unittest.TestCase):
             out.mkdir(parents=True)
             (out / "score-86475122.mxl").write_bytes(b"PK\x03\x04hist")
             app = create_app(root=root, convert_fn=fake_convert)
-            with TestClient(app) as client:
+            with mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
+            ), TestClient(app) as client:
                 page = client.get("/")
                 self.assertEqual(page.status_code, 200)
                 self.assertIn("拾谱", page.text)
@@ -84,7 +89,10 @@ class WebTests(unittest.TestCase):
             root = Path(td) / "root"
             root.mkdir()
             app = create_app(root=root, convert_fn=fake_convert)
-            with TestClient(app) as client:
+            with mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
+            ), TestClient(app) as client:
                 r1 = client.post(
                     "/api/convert",
                     files={"file": ("notes.txt", b"hello", "text/plain")},
@@ -114,7 +122,10 @@ class WebTests(unittest.TestCase):
             root = Path(td) / "root"
             root.mkdir()
             app = create_app(root=root, convert_fn=fake_convert)
-            with TestClient(app) as client:
+            with mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
+            ), TestClient(app) as client:
                 resp = client.post(
                     "/api/convert",
                     files={"file": ("大鱼海棠 测试 样张.pdf", PDF_BYTES, "application/pdf")},
@@ -202,7 +213,10 @@ class WebTests(unittest.TestCase):
             secret.write_bytes(b"PK\x03\x04secret")
             (out / "normal.mxl").write_bytes(b"PK\x03\x04normal")
             app = create_app(root=root, convert_fn=fake_convert)
-            with TestClient(app) as client:
+            with mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
+            ), TestClient(app) as client:
                 for bad in ("../secret.mxl", "..\\secret.mxl", str(secret), "sub/../../secret.mxl"):
                     dl = client.get("/api/artifacts/download", params={"file": bad})
                     self.assertEqual(dl.status_code, 400, bad)
@@ -232,8 +246,11 @@ class WebTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pdf2score web ") as td:
             root = Path(td) / "root"
             root.mkdir()
-            app = create_app(root=root)  # real pipeline, HomrEngine is a stub
-            with TestClient(app) as client:
+            app = create_app(root=root)  # real pipeline, homr mocked as uninstalled
+            with mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
+            ), TestClient(app) as client:
                 resp = client.post(
                     "/api/convert",
                     files={"file": ("样张.pdf", PDF_BYTES, "application/pdf")},
@@ -252,7 +269,10 @@ class WebTests(unittest.TestCase):
             root = Path(td) / "root"
             root.mkdir()
             app = create_app(root=root, convert_fn=fake_convert)
-            with TestClient(app) as client:
+            with mock.patch(
+                "pdf2score.engines.registry.resolve_homr_executable",
+                return_value=(None, "missing"),
+            ), TestClient(app) as client:
                 r = client.get("/api/jobs/does-not-exist")
                 self.assertEqual(r.status_code, 404)
                 self.assertEqual(r.json()["detail"]["code"], "JOB_NOT_FOUND")

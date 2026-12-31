@@ -32,6 +32,7 @@ from .config import (
     load_config,
     load_settings,
     resolve_audiveris_executable,
+    resolve_homr_executable,
     save_settings,
 )
 from .engines.base import EngineError
@@ -619,6 +620,7 @@ def create_app(
     def _settings_payload() -> dict[str, Any]:
         config = load_config()
         resolved, source = resolve_audiveris_executable(config, data_dir=root_path)
+        homr_resolved, homr_source = resolve_homr_executable(config, data_dir=root_path)
         settings = load_settings(root_path)
         return {
             "dataDir": str(root_path),
@@ -628,6 +630,9 @@ def create_app(
             "audiverisPath": str(resolved) if resolved else "",
             "audiverisSource": source,
             "audiverisSaved": str(settings.get("audiveris_path") or ""),
+            "homrPath": str(homr_resolved) if homr_resolved else "",
+            "homrSource": homr_source,
+            "homrSaved": str(settings.get("homr_path") or ""),
             "aiAssist": ai_assist.public_ai_settings(settings),
         }
 
@@ -699,6 +704,39 @@ def create_app(
         return {
             "ok": True,
             "audiverisAvailable": aud_ok,
+            "settings": _settings_payload(),
+            "engines": engines,
+        }
+
+    @app.post("/api/settings/homr")
+    def api_set_homr(body: AudiverisBody) -> dict[str, Any]:
+        raw = (body.path or "").strip().strip('"')
+        if not raw:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_HOMR_PATH", "message": "路径不能为空"},
+            )
+        candidate = Path(raw).expanduser()
+        if candidate.suffix.lower() not in (".exe", ".cmd", ".bat") or not candidate.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "INVALID_HOMR_PATH",
+                    "message": "请选择存在的 homr.exe 可执行文件",
+                },
+            )
+        save_settings({"homr_path": str(candidate.resolve())}, root_path)
+        config = load_config()
+        engines = engine_statuses(config, data_dir=root_path, force_probe=True)
+        homr_ok = any(
+            item["name"] == "homr"
+            and item.get("installed")
+            and item.get("available")
+            for item in engines
+        )
+        return {
+            "ok": True,
+            "homrAvailable": homr_ok,
             "settings": _settings_payload(),
             "engines": engines,
         }
@@ -778,14 +816,25 @@ def create_app(
                 )
             parsed_tempo = int(raw_t)
         raw_name = (file.filename or "").replace("\\", "/").split("/")[-1].strip()
-        if not raw_name or not raw_name.lower().endswith(".pdf"):
+        lower_name = raw_name.lower()
+        allowed_suffixes = (".pdf", *paths.IMAGE_SUFFIXES) if engine_name == "homr" else (".pdf",)
+        suffix = Path(raw_name).suffix.lower()
+        if not raw_name or suffix not in allowed_suffixes:
+            if engine_name == "homr":
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "INVALID_INPUT",
+                        "message": "homr 仅支持 .pdf、.png、.jpg、.jpeg 文件",
+                    },
+                )
             raise HTTPException(
                 status_code=400,
-                detail={"code": "INVALID_PDF", "message": "仅支持 .pdf 文件"},
+                detail={"code": "INVALID_PDF", "message": "Audiveris 仅支持 .pdf 文件"},
             )
         safe_name = _ILLEGAL_FILENAME_RE.sub("_", raw_name)
-        if not safe_name.lower().endswith(".pdf"):
-            safe_name += ".pdf"
+        if not safe_name.lower().endswith(allowed_suffixes):
+            safe_name += suffix
         token = new_job_id()
         upload_dir = manager.uploads_dir / token
         ensure_dir(upload_dir)
@@ -808,11 +857,21 @@ def create_app(
                         )
                     handle.write(chunk)
             with target.open("rb") as handle:
-                head = handle.read(5)
-            if head != b"%PDF-":
+                head = handle.read(8)
+            if suffix == ".pdf" and head[:5] != b"%PDF-":
                 raise HTTPException(
                     status_code=400,
                     detail={"code": "INVALID_PDF", "message": "文件头不是 %PDF-，不是有效 PDF"},
+                )
+            if suffix == ".png" and head != b"\x89PNG\r\n\x1a\n":
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "INVALID_INPUT", "message": "文件头不是有效 PNG 图片"},
+                )
+            if suffix in (".jpg", ".jpeg") and head[:3] != b"\xff\xd8\xff":
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "INVALID_INPUT", "message": "文件头不是有效 JPEG 图片"},
                 )
             job = manager.submit(
                 target,
@@ -897,15 +956,22 @@ def create_app(
             catalog.resolve_artifact(app.state.output_dir, rel)
         except (CatalogError, FileNotFoundError) as exc:
             raise _http_error(exc) from exc
-        src_pdf = paths.source_pdf_path(root_path, rel)
-        if not src_pdf.is_file():
+        src_media, _kind = paths.find_source_media(root_path, rel)
+        if src_media is None or not src_media.is_file():
             raise HTTPException(
                 status_code=404,
-                detail={"code": "SOURCE_PDF_NOT_FOUND", "message": "未找到对应的原 PDF"},
+                detail={"code": "SOURCE_PDF_NOT_FOUND", "message": "未找到对应的原谱文件"},
             )
+        suffix = src_media.suffix.lower()
+        if suffix == ".png":
+            media_type = "image/png"
+        elif suffix in (".jpg", ".jpeg"):
+            media_type = "image/jpeg"
+        else:
+            media_type = "application/pdf"
         return FileResponse(
-            src_pdf,
-            media_type="application/pdf",
+            src_media,
+            media_type=media_type,
             headers={"Content-Disposition": "inline"},
         )
 
@@ -922,12 +988,14 @@ def create_app(
                 status_code=400,
                 detail={"code": "SCORE_PARSE_ERROR", "message": str(exc)},
             ) from exc
-        has_source = paths.source_pdf_path(root_path, rel).is_file()
+        src_media, src_kind = paths.find_source_media(root_path, rel)
+        has_source = src_media is not None
         has_backup = paths.backup_mxl_path(root_path, rel).is_file()
         return {
             "ok": True,
             "outputFile": rel,
             "hasSourcePdf": has_source,
+            "sourceKind": src_kind,
             "sourcePdfUrl": (
                 "/api/artifacts/source-pdf?file=" + quote(rel, safe="")
                 if has_source

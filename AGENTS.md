@@ -1,7 +1,7 @@
 # pdf2score
 
-PDF 乐谱 → Audiveris → MusicXML（`.mxl` / `.musicxml`）转换工具，目标导入 **Cadence · 落韵 v1.2**。
-当前阶段：Step 4 无黑框 Windows 目录版桌面程序（`pywebview` + `PyInstaller onedir`），同时保留 CLI、`start_ui.bat` 与全部单元测试。采用路线 A（印刷谱优先）；不安装 homr，不安装 MuseScore，不做 MIDI 导出。桌面版不打包 Audiveris/JRE，仅调用外部独立安装的 `Audiveris.exe`。
+PDF / 图片乐谱 → Audiveris / homr → MusicXML（`.mxl` / `.musicxml`）转换与校对工具，目标导入 **Cadence · 落韵 v1.2**。
+当前阶段：Step 5 双外部 OMR 引擎（默认 `Audiveris` 印刷 PDF + 可选外部 `homr` 扫描/拍照 PDF 与 PNG/JPG/JPEG），保留无黑框 Windows 目录版桌面程序（`pywebview` + `PyInstaller onedir`）、CLI、`start_ui.bat` 与全部单元测试。不安装 `oemer` / MuseScore，不做 MIDI 导出。桌面版不打包 Audiveris/JRE 与 homr/ONNX/模型，仅以子进程调用外部独立安装的可执行文件。
 
 ## 硬性约束
 
@@ -10,8 +10,8 @@ PDF 乐谱 → Audiveris → MusicXML（`.mxl` / `.musicxml`）转换工具，�
 - OMR 引擎完整日志写入 `logs/last_run.log`；终端只回显末尾 **40 行**以内。
 - 不要从网上下载版权曲谱；样张由用户放入 `samples/`。
 - 不要凭猜测填写 Audiveris/MuseScore 命令行参数；必须以本机安装版本实测的 `-help` / `--help` / 版本输出为准。
-- 不安装 `homr`、`oemer`、MuseScore；`homr` 只保留接口与“未安装”结构化提示。
-- 本阶段不下载模型、不改系统环境变量、不访问其它工作区；不联网静默安装 Audiveris。
+- 不安装 `oemer`、MuseScore；`homr` 仅允许安装于独立隔离环境（如 `.venv-homr` 或用户自装 `uv tool install "homr[cpu]"`），严禁装入主 `.venv` 或打包进 `dist/pdf2score/`（AGPL-3.0 边界与轻量化）。
+- 桌面程序本身不改系统环境变量、不访问其它工作区，也不联网静默安装 Audiveris / homr；模型权重仅由用户显式运行外部 `homr` 时按其官方机制下载。
 - Web 层禁止另写 `subprocess.run` 调 OMR 引擎；统一调用 `pipeline.convert_pdf`，单工作线程串行执行，避免覆盖 `logs/last_run.log`。
 - Web 默认仅绑定 `127.0.0.1:8765`，不得默认暴露 `0.0.0.0`；桌面版绑定 127.0.0.1 的空闲端口。
 - 桌面版只做 `onedir`（`dist/pdf2score/pdf2score.exe`），不用 `--onefile`；`console=False`，`uvicorn.Config(log_config=None, access_log=False)`，冻结态 stdout/stderr 重定向到 `logs/desktop.log`。
@@ -23,8 +23,9 @@ PDF 乐谱 → Audiveris → MusicXML（`.mxl` / `.musicxml`）转换工具，�
   1. 环境变量 `PDF2SCORE_DATA_DIR` 优先（测试隔离）；
   2. 冻结态默认 `%LOCALAPPDATA%\pdf2score\`（兜底 `~/AppData/Local/pdf2score`），启动自动创建 `output/`、`work/`、`logs/`、`config/`；
   3. 非冻结态保持仓库根（`output/`、`work/`、`logs/`、`config/`）。
-- 用户设置存于 `<data_dir>/config/settings.json`（`audiveris_path`），UTF-8 无 BOM 原子写。
+- 用户设置存于 `<data_dir>/config/settings.json`（`audiveris_path`、`homr_path`、`ai_assist`），UTF-8 无 BOM 原子写。
 - `Audiveris.exe` 解析顺序（`config.resolve_audiveris_executable`）：用户设置 → 环境变量 `PDF2SCORE_AUDIVERIS`（开发覆盖）→ `engines.toml` → PATH → 标准安装目录；都缺失时返回 `(None, "missing")`，不抛异常。
+- `homr.exe` 解析顺序（`config.resolve_homr_executable`）：用户设置 → 环境变量 `PDF2SCORE_HOMR` → `engines.toml` → PATH → 标准安装目录（开发态 `.venv-homr`、`~/.local/bin/homr.exe`、`%LOCALAPPDATA%\Programs\homr\homr.exe`、`%LOCALAPPDATA%\uv\tools\homr\Scripts\homr.exe`）；都缺失时返回 `(None, "missing")`，不抛异常。
 
 ## 路径、编码与子进程
 
@@ -47,7 +48,7 @@ PDF 乐谱 → Audiveris → MusicXML（`.mxl` / `.musicxml`）转换工具，�
 
 ## 双引擎边界
 
-- 默认引擎：`Audiveris`（印刷谱）。备选接口：`homr`（扫描谱，本阶段不安装）。
+- 默认引擎：`Audiveris`（印刷 PDF）。备选外部引擎：`homr`（扫描/拍照 PDF 及 `.png/.jpg/.jpeg`，独立安装于 `.venv-homr` 或用户环境）。
 - 统一适配器接口位于 `src/pdf2score/engines/base.py`：
   `probe() -> EngineStatus`，`convert(pdf, job_dir, options) -> EngineResult`。
 - 不从零手写 OMR 算法；适配器只负责组织真实 CLI 调用、收集日志和返回原始 MusicXML 路径。

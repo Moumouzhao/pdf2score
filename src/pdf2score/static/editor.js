@@ -21,8 +21,10 @@
     outputFile: "",
     model: null,
     hasSourcePdf: false,
+    sourceKind: "",
     sourcePdfUrl: "",
     localPdfUrl: "",
+    localKind: "",
     hasBackup: false,
     onlyIssues: false,
     selectedNoteId: null,
@@ -427,15 +429,26 @@
 
   function renderPdfPane() {
     const frame = $("edPdfFrame");
+    const imgWrap = $("edImgWrap");
+    const img = $("edSourceImg");
     const empty = $("edPdfEmpty");
     const activeUrl = ed.localPdfUrl || ed.sourcePdfUrl;
-    if (activeUrl) {
+    const activeKind = ed.localPdfUrl ? ed.localKind : ed.sourceKind;
+    if (activeUrl && activeKind === "image" && imgWrap && img) {
+      frame.src = "about:blank";
+      frame.classList.add("hidden");
+      img.src = activeUrl;
+      imgWrap.classList.remove("hidden");
+      empty.classList.add("hidden");
+    } else if (activeUrl) {
+      if (imgWrap && img) { img.removeAttribute("src"); imgWrap.classList.add("hidden"); }
       frame.src = activeUrl;
       frame.classList.remove("hidden");
       empty.classList.add("hidden");
     } else {
       frame.src = "about:blank";
       frame.classList.add("hidden");
+      if (imgWrap && img) { img.removeAttribute("src"); imgWrap.classList.add("hidden"); }
       empty.classList.remove("hidden");
     }
   }
@@ -596,6 +609,7 @@
     const data = await resp.json();
     ed.model = data.model;
     ed.hasSourcePdf = !!data.hasSourcePdf;
+    ed.sourceKind = data.sourceKind || "";
     ed.sourcePdfUrl = data.sourcePdfUrl || "";
     ed.hasBackup = !!data.hasBackup;
     renderMetaControls();
@@ -650,6 +664,7 @@
       if (!file) return;
       if (ed.localPdfUrl) URL.revokeObjectURL(ed.localPdfUrl);
       ed.localPdfUrl = URL.createObjectURL(file);
+      ed.localKind = /\.(png|jpe?g)$/i.test(file.name) ? "image" : "pdf";
       renderPdfPane();
       ev.target.value = "";
     });

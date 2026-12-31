@@ -55,6 +55,8 @@ a = Analysis(
         "pymupdf",
         "pymupdf4llm",
         "pymupdf_layout",
+        "homr",
+        "cv2",
         "onnxruntime",
         "numpy",
         "networkx",

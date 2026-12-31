@@ -12,8 +12,8 @@
 | 维度 | 说明 |
 |---|---|
 | 做什么 | 把清晰的印刷钢琴谱 PDF 转换成可导入 Cadence 的 `.mxl`，并输出 JSON 质检摘要 |
-| 不做什么 | 不做扫描/拍照谱（`homr` 仅保留接口未启用）、不做 MIDI 导出、不内置 OMR 算法、不联网下载曲谱 |
-| OMR 引擎 | 外部独立安装的 **Audiveris 5.11.0**（自带 JRE）；程序仅以子进程方式调用，不打包其代码或二进制（AGPL-3.0 边界） |
+| 不做什么 | 不做 MIDI 导出、不内置 OMR 算法、不打包 Audiveris/homr 及其模型、不联网下载曲谱 |
+| OMR 引擎 | 默认外部 **Audiveris 5.11.0**（印刷 PDF）；可选外部 **homr 1.0.0**（扫描/拍照 PDF 与 PNG/JPG/JPEG，独立 `.venv-homr` 或 `uv tool install "homr[cpu]"`）；均以子进程调用（AGPL-3.0 边界） |
 | 数据边界 | 全程本机回环（`127.0.0.1`），无云端、无遥测；前端零外部 CDN 资源，可离线使用 |
 | 质量红线 | 禁止向终端/界面打印 MusicXML 原文；只输出精简 JSON 摘要与日志末尾 ≤40 行 |
 
@@ -201,11 +201,12 @@ Audiveris.exe -batch -export -output <work/<job_id>/audiveris_out> -transcribe <
 | `ENGINE_FAILED` | 进程返回码非 0 |
 | `ENGINE_NO_OUTPUT` | 返回 0 但无 `.mxl/.musicxml` |
 
-### 5.3 homr 占位（路线 A 不启用）
+### 5.3 homr 外部适配器（已实测 1.0.0）
 
-- `probe()` 恒返回 `installed=False, available=False`，`details={"route":"A","enabled":False}`；
-- `convert()` 抛 `ENGINE_NOT_INSTALLED` 结构化错误，不抛裸异常；
-- 本机无 NVIDIA GPU（AMD 显卡、无 CUDA），后续如启用需走 `homr[cpu]` 独立虚拟环境。
+- 适用场景：扫描/拍照 PDF 及 `.png / .jpg / .jpeg` 图片乐谱。
+- 解析顺序（`config.resolve_homr_executable`）：`settings.json` 的 `homr_path` → `PDF2SCORE_HOMR` → `engines.toml` → `PATH` → 标准目录（开发态 `.venv-homr\Scripts\homr.exe`、`~/.local/bin/homr.exe`、`%LOCALAPPDATA%\Programs\homr\homr.exe`、`%LOCALAPPDATA%\uv\tools\homr\Scripts\homr.exe`）。
+- 实测命令：`homr.exe <work_dir/homr_out/input.<ext>>`（`cwd=homr_out`，`PYTHONUTF8=1`），输出 `homr_out/input.musicxml` 后接入同一套规范化 / 自动修复 / `.mxl` 打包 / 质检 / 校对流水线。
+- 严格隔离：禁止装入主 `.venv` 或打包进 `dist/pdf2score/`；首次运行按上游机制自动下载 ONNX 权重。
 
 ### 5.4 引擎可执行文件解析（`config.resolve_audiveris_executable`）
 
@@ -454,7 +455,7 @@ enabled = false
 | `src/pdf2score/engines/registry.py` | 统一引擎注册表 | `ENGINE_NAMES`、`build_engine()`、`probe_all_engines()`，CLI 与 Web 共用 |
 | `src/pdf2score/engines/base.py` | `OmrEngine` ABC + `EngineError` | `to_dict()` 结构化错误 |
 | `src/pdf2score/engines/audiveris.py` | Audiveris 适配器 | 探测缓存、流式 `Popen` 进度解析与取消、无黑框标志、错误分类 |
-| `src/pdf2score/engines/homr.py` | homr 占位 | 恒「未安装」；`ENGINE_NOT_INSTALLED` |
+| `src/pdf2score/engines/homr.py` | 外部 homr 适配器 | 探测缓存、metadata 版本读取、PDF/PNG/JPG 隔离运行、流式进度与取消 |
 | `src/pdf2score/mxl.py` | MusicXML 规范化与 `.mxl` 打包/解包 | `normalize_musicxml`、`pack_mxl`、解压上限校验、`write_musicxml`、`repack_to_mxl` |
 | `src/pdf2score/verify.py` | 质检核心 | 11 字段摘要；`verify_element()`、`verify_xml_bytes()`、`verify_file()`、`main()` |
 | `verify_musicxml.py` | 根目录薄入口 | 等价于 `python -m pdf2score.verify` |

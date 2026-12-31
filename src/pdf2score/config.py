@@ -26,6 +26,8 @@ DEFAULT_AUDIVERIS_ARGS = (
 )
 LOG_TAIL_LIMIT = 40
 AUDIVERIS_ENV = "PDF2SCORE_AUDIVERIS"
+HOMR_ENV = "PDF2SCORE_HOMR"
+DEFAULT_HOMR_ARGS = ("{input_file}",)
 _SETTINGS_LOCK = threading.RLock()
 
 
@@ -37,6 +39,8 @@ class AppConfig:
     audiveris_executable: str = str(DEFAULT_AUDIVERIS_EXE)
     audiveris_args: tuple[str, ...] = DEFAULT_AUDIVERIS_ARGS
     homr_enabled: bool = False
+    homr_executable: str = ""
+    homr_args: tuple[str, ...] = DEFAULT_HOMR_ARGS
 
 
 def load_config(path: Path | str | None = None) -> AppConfig:
@@ -51,6 +55,7 @@ def load_config(path: Path | str | None = None) -> AppConfig:
     aud = engines.get("audiveris", {})
     homr = engines.get("homr", {})
     args = aud.get("args") or DEFAULT_AUDIVERIS_ARGS
+    homr_args = homr.get("args") or DEFAULT_HOMR_ARGS
     return AppConfig(
         default_engine=str(general.get("default_engine", "audiveris")),
         timeout_seconds=int(general.get("timeout_seconds", 600)),
@@ -58,6 +63,8 @@ def load_config(path: Path | str | None = None) -> AppConfig:
         audiveris_executable=str(aud.get("executable") or DEFAULT_AUDIVERIS_EXE),
         audiveris_args=tuple(str(item) for item in args),
         homr_enabled=bool(homr.get("enabled", False)),
+        homr_executable=str(homr.get("executable") or ""),
+        homr_args=tuple(str(item) for item in homr_args),
     )
 
 
@@ -149,6 +156,68 @@ def resolve_audiveris_executable(
         list(standard_candidates)
         if standard_candidates is not None
         else standard_audiveris_paths(env)
+    )
+    for candidate in candidates:
+        found = _existing_file(candidate)
+        if found is not None:
+            return found, "standard"
+    return None, "missing"
+
+
+# -- homr.exe discovery -----------------------------------------------------
+def standard_homr_paths(env: Mapping[str, str] | None = None) -> list[Path]:
+    env = env if env is not None else os.environ
+    local = env.get("LOCALAPPDATA")
+    local_root = Path(local) if local else (Path.home() / "AppData" / "Local")
+    candidates: list[Path] = []
+    if not paths.is_frozen():
+        candidates.append(paths.REPO_ROOT / ".venv-homr" / "Scripts" / "homr.exe")
+    candidates.extend(
+        [
+            Path.home() / ".local" / "bin" / "homr.exe",
+            local_root / "Programs" / "homr" / "homr.exe",
+            local_root / "uv" / "tools" / "homr" / "Scripts" / "homr.exe",
+        ]
+    )
+    return candidates
+
+
+def resolve_homr_executable(
+    config: AppConfig | None = None,
+    *,
+    data_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    which=None,
+    standard_candidates: Iterable[Path] | None = None,
+) -> tuple[Path | None, str]:
+    """Return (path, source). Priority: settings > env > config > PATH > standard."""
+    env = env if env is not None else os.environ
+    # 1. explicit user setting in data_dir/config/settings.json
+    settings = load_settings(data_dir)
+    found = _existing_file(settings.get("homr_path"))
+    if found is not None:
+        return found, "settings"
+    # dev/testing override
+    found = _existing_file(env.get(HOMR_ENV))
+    if found is not None:
+        return found, "env"
+    # 2. explicit path in config/engines.toml
+    cfg = config if config is not None else load_config()
+    found = _existing_file(cfg.homr_executable)
+    if found is not None:
+        return found, "config"
+    # 3. PATH lookup
+    which_fn = which or shutil.which
+    for exe_name in ("homr.exe", "homr"):
+        located = which_fn(exe_name)
+        found = _existing_file(located)
+        if found is not None:
+            return found, "PATH"
+    # 4. standard isolated install locations
+    candidates = (
+        list(standard_candidates)
+        if standard_candidates is not None
+        else standard_homr_paths(env)
     )
     for candidate in candidates:
         found = _existing_file(candidate)
